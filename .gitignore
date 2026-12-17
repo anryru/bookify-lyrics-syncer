@@ -1,0 +1,22 @@
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Runtime data: models, temporary audio, jobs, results and cache
+/data/
+/models/
+
+# Python virtual environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+
+# Git metadata itself is never tracked
+.git
+
+# Editors
+.idea/
+.vscode/

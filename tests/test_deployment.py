@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from tests.support import parse_env_file
+
+ROOT = Path(__file__).resolve().parents[1]
+
+REQUIRED_ENV = {
+    "ABS_URL",
+    "ABS_API_KEY",
+    "BOOKIFY_SYNCER_API_KEY",
+    "WHISPER_MODEL",
+    "WHISPER_DEVICE",
+    "WHISPER_COMPUTE_TYPE",
+    "WHISPER_MODEL_DIR",
+    "WHISPER_LANGUAGE",
+    "DATA_DIR",
+    "PORT",
+    "MAX_CONCURRENT_JOBS",
+}
+
+REQUIRED_FILES = [
+    "Dockerfile",
+    "docker-compose.yml",
+    ".dockerignore",
+    ".env.example",
+    ".gitignore",
+    "README.md",
+    "requirements.txt",
+]
+
+
+def _text(name: str) -> str:
+    return (ROOT / name).read_text(encoding="utf-8")
+
+
+def test_required_project_files_exist():
+    missing = [name for name in REQUIRED_FILES if not (ROOT / name).is_file()]
+    assert not missing, f"missing project files: {missing}"
+
+
+def test_env_example_contains_all_contract_variables_and_no_secrets():
+    values = parse_env_file(_text(".env.example"))
+
+    assert set(values) >= REQUIRED_ENV
+    assert values["ABS_API_KEY"] == ""
+    assert values["BOOKIFY_SYNCER_API_KEY"] == ""
+    assert values["WHISPER_LANGUAGE"] == ""
+    assert values["ABS_URL"]
+    assert "host.docker.internal" in values["ABS_URL"]
+
+
+def test_dockerignore_and_gitignore_exclude_runtime_and_secrets():
+    dockerignore = _text(".dockerignore").lower()
+    gitignore = _text(".gitignore").lower()
+
+    for needle in (".env", "data", ".git", "__pycache__", ".pytest_cache", ".venv"):
+        assert needle in dockerignore, f".dockerignore must exclude {needle}"
+    for needle in (".env", "data", ".git", "__pycache__", ".pytest_cache", ".venv"):
+        assert needle in gitignore, f".gitignore must exclude {needle}"
+
+
+def test_requirements_are_pinned():
+    names: set[str] = set()
+    for raw_line in _text("requirements.txt").splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line or line.startswith("-"):
+            continue
+        assert "==" in line, f"dependency is not pinned: {raw_line!r}"
+        name = re.split(r"[<>=!~\s\[]", line, maxsplit=1)[0]
+        names.add(name.lower().replace("_", "-"))
+
+    assert {"fastapi", "uvicorn", "pydantic", "pydantic-settings", "httpx"} <= names
+    assert "faster-whisper" in names
+    assert "lxml" in names or "beautifulsoup4" in names
+
+
+def test_dockerfile_has_expected_runtime_and_security_properties():
+    dockerfile = _text("Dockerfile")
+    lower = dockerfile.lower()
+
+    assert "from python:3.11-slim" in lower
+    assert "ffmpeg" in lower
+    assert "libgomp1" in lower
+    assert "uvicorn" in lower
+    assert "/health" in lower
+    assert "healthcheck" in lower
+    assert "8787" in lower
+
+    user_lines = [
+        line.strip()
+        for line in dockerfile.splitlines()
+        if line.strip().upper().startswith("USER ")
+    ]
+    assert user_lines, "Dockerfile must switch to a non-root user"
+    assert user_lines[-1].split()[1].lower() not in {"root", "0"}
+
+    assert not re.search(r"--workers\s+[2-9]\d*", lower)
+    assert "--reload" not in lower
+
+
+def test_compose_binds_loopback_and_uses_data_volume():
+    yaml = pytest.importorskip("yaml")
+    compose = yaml.safe_load(_text("docker-compose.yml"))
+    assert isinstance(compose, dict)
+    services = compose.get("services") or {}
+    assert services
+    service = next(
+        (value for value in services.values() if "build" in value), None
+    )
+    assert service is not None, "compose must build the syncer image"
+
+    env_file = service.get("env_file")
+    if isinstance(env_file, str):
+        env_files = [env_file]
+    else:
+        env_files = [
+            item if isinstance(item, str) else item.get("path")
+            for item in (env_file or [])
+        ]
+    assert ".env" in env_files
+
+    volumes = service.get("volumes") or []
+    assert any(":/data" in str(volume) for volume in volumes)
+
+    ports = [str(port) for port in service.get("ports") or []]
+    assert ports
+    assert any("127.0.0.1:8787:8787" in port for port in ports)
+    assert all(port.startswith("127.0.0.1:") for port in ports)
+
+
+def test_readme_documents_operations_contract_and_limits():
+    readme = _text("README.md").lower()
+
+    for needle in (
+        "docker compose up",
+        "docker compose up -d --build",
+        "abs_url",
+        "abs_api_key",
+        "bookify_syncer_api_key",
+        "host.docker.internal",
+        "health",
+        "pytest",
+        "whisper_model",
+        "data",
+        "gpu",
+        "post /v1/jobs",
+        "/v1/jobs/{jobid}/result",
+    ):
+        assert needle in readme, f"README must document {needle!r}"
+
+    assert "офлайн" in readme or "offline" in readme
+    assert "ограничен" in readme or "limitation" in readme
+    assert "том" in readme or "volume" in readme
+    assert "sk-" not in readme

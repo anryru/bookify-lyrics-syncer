@@ -1,0 +1,196 @@
+# bookify-lyrics-syncer
+
+Отдельный HTTP-сервис для Bookify: получает книгу из Audiobookshelf, извлекает текст
+из EPUB, транскрибирует аудио и возвращает JSON с пословными таймингами в абсолютном
+времени книги.
+
+Сервис только читает Audiobookshelf: он не вызывает `/play`, не создаёт сессии и не
+изменяет прогресс, закладки или метаданные книги. Bookify общается с ним по HTTP/JSON
+с версией `/v1`; UI и интеграция в Bookify находятся в отдельном репозитории.
+
+## Быстрый старт
+
+Требуются Docker и доступ к Audiobookshelf с EPUB и аудио.
+
+```bash
+cp .env.example .env
+```
+
+Заполните `.env`. Ключ синкера можно сгенерировать так:
+
+```bash
+openssl rand -hex 32
+```
+
+Обязательные параметры: `ABS_URL`, `ABS_API_KEY` (отдельный ключ Audiobookshelf с
+доступом на чтение) и `BOOKIFY_SYNCER_API_KEY` (ключ, который вводится в Bookify).
+Запуск:
+
+```bash
+docker compose up -d --build
+docker compose logs -f lyrics-syncer
+curl -s http://127.0.0.1:8787/health
+```
+
+Ожидаемый ответ healthcheck:
+
+```json
+{"status":"ok","version":"0.1.0"}
+```
+
+## Переменные окружения
+
+| Переменная | По умолчанию | Назначение |
+|---|---|---|
+| `ABS_URL` | — (обязательна) | URL Audiobookshelf, видимый из контейнера |
+| `ABS_API_KEY` | — (обязательна) | Ключ Audiobookshelf на чтение |
+| `BOOKIFY_SYNCER_API_KEY` | — (обязательна) | Ключ доступа к API синкера |
+| `WHISPER_MODEL` | `small` | Модель faster-whisper |
+| `WHISPER_DEVICE` | `cpu` | `cpu` или `cuda` |
+| `WHISPER_COMPUTE_TYPE` | `int8` | Тип вычислений CTranslate2 |
+| `WHISPER_MODEL_DIR` | `/data/models` | Каталог кэша моделей |
+| `WHISPER_LANGUAGE` | пусто | Язык по умолчанию; пусто — автоопределение |
+| `DATA_DIR` | `/data` | Временные файлы, задачи, результаты, кэш |
+| `PORT` | `8787` | Порт HTTP API внутри контейнера |
+| `MAX_CONCURRENT_JOBS` | `1` | Число одновременно обрабатываемых задач |
+
+`ABS_URL` должен быть доступен **из контейнера**. Не используйте `localhost`: внутри
+Docker это адрес самого синкера. Для Audiobookshelf на хосте Docker Desktop обычно
+подходит `http://host.docker.internal:13378`. В Linux Compose добавьте сервису:
+
+```yaml
+extra_hosts:
+  - "host.docker.internal:host-gateway"
+```
+
+Либо укажите LAN-адрес или имя сервиса Audiobookshelf в общей Docker-сети.
+`ABS_API_KEY` и ключ синкера — разные ключи; ключ Audiobookshelf не передаётся из
+Bookify.
+
+## Том данных и права
+
+В compose подключён bind-mount `./data:/data`. Это **volume** с моделями, временными
+файлами, состоянием задач, результатами и кэшем; он должен переживать перезапуск
+контейнера (том `/data`). Контейнер работает не от root, пользователем `appuser`
+(UID 1000). На Linux при использовании bind-mount выдайте UID 1000 права на каталог:
+
+```bash
+mkdir -p data && sudo chown -R 1000:1000 data
+```
+
+На Windows Docker Desktop обычно сам управляет правами bind-mount. Альтернатива —
+named volume.
+
+## Модели Whisper и офлайн-режим
+
+Модель загружается лениво при первой задаче; `health` доступен до загрузки модели.
+Первый запуск требует сеть до источника модели и места на томе. `WHISPER_MODEL_DIR`
+передаётся в `WhisperModel(..., download_root=...)`, поэтому модель сохраняется в
+томе и не скачивается повторно.
+
+Для офлайн-окружения заранее положите модель в каталог `WHISPER_MODEL_DIR` (например,
+скопируйте кэш нужной модели в `/data/models`) и задайте `WHISPER_MODEL` равным
+локальному имени модели. Подробности — в документации faster-whisper.
+
+## API
+
+Все `/v1/*` требуют `Authorization: Bearer <BOOKIFY_SYNCER_API_KEY>`. `/health`
+доступен без авторизации. Ответы — UTF-8 JSON; ошибки имеют форму:
+
+```json
+{"error":{"code":"INVALID_REQUEST","message":"Invalid request"}}
+```
+
+### `POST /v1/jobs`
+
+Создаёт задачу или возвращает активную задачу той же книги:
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/v1/jobs \
+  -H "Authorization: Bearer $BOOKIFY_SYNCER_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"libraryItemId":"li_abc123","force":false,"language":"ru"}'
+```
+
+Ответ `202`: `jobId`, `libraryItemId`, `status`, `deduplicated`. Новый запрос получает
+`queued`; при наличии активной задачи возвращается она же с `deduplicated: true`.
+Повторный запрос по книге не создаёт вторую параллельную задачу. `force: true`
+игнорирует готовый кэш, но не дублирует активную задачу.
+
+### `GET /v1/jobs/{jobId}`
+
+Возвращает `status`, `progress` (`0..1` или `null`), `error` (`null` или
+`{"code","message"}`), `createdAt`, `updatedAt`. Статусы: `queued`, `fetching`,
+`parsing`, `transcribing`, `aligning`, `done`, `failed`, `cancelled`.
+
+### `GET /v1/jobs/{jobId}/result`
+
+После `done` отдаёт JSON `booklyrics` с `Content-Type: application/json; charset=utf-8`:
+
+```bash
+curl -s http://127.0.0.1:8787/v1/jobs/$JOB_ID/result \
+  -H "Authorization: Bearer $BOOKIFY_SYNCER_API_KEY" > booklyrics.json
+```
+
+До завершения — `409 RESULT_NOT_READY`. Результат хранится локально и не зависит от
+доступности Audiobookshelf в момент скачивания. Тайминги абсолютные (от начала книги),
+`w` берутся из EPUB, ASR нужен только для временных меток.
+
+### `DELETE /v1/jobs/{jobId}`
+
+Запрашивает отмену (`204`). Отмена кооперативная: worker проверяет её между треками
+и сегментами. Завершённая задача остаётся без изменений. Неизвестный `jobId` — `404`.
+
+Основные коды ошибок: `UNAUTHORIZED`, `JOB_NOT_FOUND`, `RESULT_NOT_READY`,
+`INVALID_REQUEST`; в задаче также возможны `ITEM_NOT_FOUND`, `ABS_UNAUTHORIZED`,
+`ABS_UNAVAILABLE`, `NO_EPUB`, `EPUB_PARSE_FAILED`, `NO_AUDIO`, `DOWNLOAD_FAILED`,
+`TRANSCRIPTION_FAILED`, `ALIGNMENT_FAILED`, `CANCELLED`, `INTERRUPTED`,
+`INTERNAL_ERROR`.
+
+## Проверка
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q -m "not integration"
+pytest -q
+```
+
+`tests/test_integration.py` помечен `integration` и требует запущенный синкер,
+реальный Audiobookshelf и короткую книгу с EPUB и аудио:
+
+```powershell
+$env:SYNCER_URL = "http://127.0.0.1:8787"
+$env:BOOKIFY_SYNCER_API_KEY = "<syncer-key>"
+$env:TEST_LIBRARY_ITEM_ID = "<abs-library-item-id>"
+pytest -q tests/test_integration.py -m integration
+```
+
+Медленная проверка масштабирования выравнивания запускается отдельно:
+`RUN_PERF_TESTS=1 pytest -q tests/test_aligner_performance.py`.
+
+## GPU
+
+По умолчанию используется CPU/`int8`. Для GPU задайте `WHISPER_DEVICE=cuda` и
+подходящий `WHISPER_COMPUTE_TYPE` (например, `float16`). Нужен образ с поддержкой
+CUDA/CTranslate2 и доступ к GPU; стандартный образ рассчитан на CPU.
+
+## Ограничения первой версии
+
+- Только Audiobookshelf в режиме чтения; загрузка файлов из Bookify и upload-режим не
+  поддерживаются.
+- Только незащищённый EPUB; PDF, MOBI, AZW3, TXT, CBZ и DRM-EPUB не поддерживаются.
+- Только текст, из которого можно извлечь слова; языки без пробелов поддерживаются по
+  возможности.
+- Один экземпляр сервиса, in-process очередь; внешняя БД/Redis и несколько
+  Uvicorn-процессов не используются.
+- Нет WebSocket/SSE: прогресс передаётся polling-запросами.
+- Нет веб-UI, ролей и OAuth; наружу должен смотреть локальный порт или TLS reverse
+  proxy.
+- Диаризация, перевод, озвучка, синхронизация с читалкой по CFI и обязательная
+  GPU-поддержка не входят в задачу.
+
+## Безопасность
+
+Ключи не коммитятся и не логируются; `.env` и `data` исключены из git и Docker-контекста.
+Файловые URL с fallback `token=` не попадают в логи, а ключи не отправляются на чужие
+домены. Проверяйте URL и не публикуйте порт в интернет.

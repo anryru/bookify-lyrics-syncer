@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from app.aligner import build_book_lyrics
+from app.cache import ResultCache
+from app.errors import AppError
+from app.epub_parser import extract_epub_words
+from app.schemas import BookLyrics
+from app.textnorm import is_supported_whisper_language, normalize_language
+
+
+class Pipeline:
+    """Fetch, transcribe and align one library item."""
+
+    def __init__(
+        self,
+        settings,
+        abs_client,
+        transcriber,
+        cache: ResultCache | None = None,
+    ) -> None:
+        self.settings = settings
+        self.abs_client = abs_client
+        self.transcriber = transcriber
+        self.cache = cache or ResultCache(
+            settings.data_dir,
+            model=settings.whisper_model,
+        )
+
+    @staticmethod
+    def _cancelled() -> AppError:
+        return AppError(code="CANCELLED", message="Cancelled")
+
+    @staticmethod
+    def _check_cancel(handle) -> None:
+        if handle.cancel_event.is_set():
+            raise Pipeline._cancelled()
+
+    @staticmethod
+    def _set_progress(handle, value: float) -> None:
+        handle.set_progress(min(max(value, 0.0), 1.0))
+
+    def run(self, handle) -> BookLyrics:
+        handle.set_status("fetching")
+        self._check_cancel(handle)
+        book = self.abs_client.get_item(handle.library_item_id)
+        self._check_cancel(handle)
+
+        fingerprint = self.cache.fingerprint(
+            book,
+            language=handle.language,
+            default_language=self.settings.whisper_language,
+        )
+        if not handle.force:
+            cached = self.cache.get(book.library_item_id, fingerprint)
+            if cached is not None:
+                return cached
+
+        temporary_dir = (
+            Path(self.settings.data_dir) / "tmp" / handle.job_id
+        )
+        temporary_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self._check_cancel(handle)
+            epub_path = temporary_dir / "book.epub"
+            self.abs_client.download_epub(book, epub_path)
+            self._check_cancel(handle)
+
+            handle.set_status("parsing")
+            epub_words, epub_language = extract_epub_words(epub_path)
+            if not epub_words:
+                raise AppError(
+                    code="EPUB_PARSE_FAILED",
+                    message="EPUB contains no readable text",
+                )
+
+            requested_language = normalize_language(handle.language)
+            book_language = normalize_language(book.metadata_language)
+            document_language = normalize_language(epub_language)
+            default_language = normalize_language(
+                self.settings.whisper_language
+            )
+            selected_language = next(
+                (
+                    candidate
+                    for candidate in (
+                        requested_language,
+                        book_language,
+                        document_language,
+                        default_language,
+                    )
+                    if candidate and is_supported_whisper_language(candidate)
+                ),
+                None,
+            )
+
+            handle.set_status("transcribing")
+            self._set_progress(handle, 0.15)
+            total_duration = sum(
+                max(track.duration, 0.0) for track in book.tracks
+            ) or max(book.duration, 0.0)
+            processed_duration = 0.0
+            asr_words = []
+            for position, track in enumerate(book.tracks):
+                self._check_cancel(handle)
+                audio_path = temporary_dir / f"track-{position}.audio"
+                self.abs_client.download_track(track, audio_path)
+                self._check_cancel(handle)
+
+                def on_progress(fraction, _track=track) -> None:
+                    if total_duration <= 0:
+                        return
+                    overall = (
+                        processed_duration
+                        + min(max(fraction, 0.0), 1.0) * max(_track.duration, 0.0)
+                    ) / total_duration
+                    self._set_progress(handle, 0.15 + 0.7 * overall)
+
+                try:
+                    transcription = self.transcriber.transcribe_track(
+                        audio_path,
+                        language=selected_language,
+                        start_offset=track.start_offset,
+                        duration=track.duration,
+                        on_progress=on_progress,
+                        cancel_event=handle.cancel_event,
+                    )
+                except AppError:
+                    raise
+                except Exception as exc:
+                    raise AppError(
+                        code="TRANSCRIPTION_FAILED",
+                        message="Audio transcription failed",
+                    ) from exc
+                finally:
+                    audio_path.unlink(missing_ok=True)
+
+                asr_words.extend(transcription.words)
+                processed_duration += max(track.duration, 0.0)
+                if selected_language is None and transcription.language:
+                    selected_language = normalize_language(
+                        transcription.language
+                    )
+                self._check_cancel(handle)
+
+            handle.set_status("aligning")
+            self._set_progress(handle, 0.9)
+            result = build_book_lyrics(
+                library_item_id=book.library_item_id,
+                language=selected_language or "und",
+                epub_words=epub_words,
+                asr_words=asr_words,
+                chapters=book.chapters,
+                book_duration=book.duration,
+            )
+            self.cache.put(book.library_item_id, fingerprint, result)
+            self._set_progress(handle, 1.0)
+            return result
+        finally:
+            shutil.rmtree(temporary_dir, ignore_errors=True)

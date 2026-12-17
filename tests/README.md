@@ -1,0 +1,90 @@
+# Тесты `bookify-lyrics-syncer`
+
+Тесты были написаны до реализации (TDD). Приложение, Docker-файлы и README уже
+реализованы под этот контракт. Локальный прогон даёт 255 passed и 2 skipped:
+интеграционный тест без реального ABS и performance-тест без явного включения.
+
+## Как запускать
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q -m "not integration"
+pytest -q
+```
+
+Медленный бенчмарк выравнивания:
+
+```bash
+RUN_PERF_TESTS=1 pytest -q tests/test_aligner_performance.py
+```
+
+Интеграционный smoke на реальной книге ABS:
+
+```powershell
+$env:SYNCER_URL = "http://127.0.0.1:8787"
+$env:BOOKIFY_SYNCER_API_KEY = "<syncer-key>"
+$env:TEST_LIBRARY_ITEM_ID = "<abs-library-item-id>"
+pytest -q tests/test_integration.py -m integration
+```
+
+Для интеграционного теста нужны реальный Audiobookshelf, скачанная модель Whisper и
+доступ к книге с EPUB и аудио. Ключи не должны попадать в репозиторий.
+
+## Зависимости тестов
+
+Кроме runtime-зависимостей приложения (`fastapi`, `uvicorn`, `pydantic`,
+`pydantic-settings`, `httpx`, `faster-whisper`, `lxml`/`beautifulsoup4`), тестам нужны:
+
+- `pytest`;
+- `jsonschema` и `rfc3339-validator` — проверка `booklyrics-1.0.schema.json` с `FormatChecker`;
+- `PyYAML` — разбор `docker-compose.yml`.
+
+## Что покрыто
+
+| Файл | Этап/область |
+|---|---|
+| `test_config.py` | переменные окружения, дефолты, fail-fast, секреты в repr |
+| `test_api_contract.py` | `/health`, `/v1`, Bearer, 422, 404, 409, 500, envelope |
+| `test_jobs.py` | job store, дедупликация, воркеры, отмена, ошибки, restart, результаты |
+| `test_cache.py` | отпечаток кэша, инвалидация, сохранение между экземплярами |
+| `test_abs_client.py` | чтение ABS, auth/fallback token, redirects, лимиты, ошибки |
+| `test_epub_parser.py` | EPUB2/3, spine, токенизация, DRM, nav/cover, язык |
+| `test_aligner.py` | нормализация, якоря, интерполяция, главы, абсолютные времена |
+| `test_result_validation.py` | инварианты вне JSON Schema и проверка самой схемы |
+| `test_transcriber.py` | lazy-модель, слова, offsets, прогресс, отмена, fallback, ошибки |
+| `test_pipeline.py` | стадии, язык, кэш, temp-файлы, отмена, ошибки |
+| `test_end_to_end_mock.py` | API + реальный pipeline + кэш на моках |
+| `test_deployment.py` | Dockerfile, compose, `.env.example`, README, pinning |
+| `test_integration.py` | реальный запуск на ABS, маркер `integration` |
+| `test_aligner_performance.py` | масштаб 50 000 слов, маркер `performance` |
+
+## Интерфейсы, которые фиксируют тесты
+
+- `app.config.Settings` — pydantic-settings, секреты через `SecretStr`.
+- `app.main.create_app(settings=None, *, runner=None)` и `app.state.job_service`.
+- `app.jobs`: `JobRecord`, `JobStore`, `JobService`, метод runner'а `runner(handle)`.
+  `JobHandle` даёт `job_id`, `library_item_id`, `force`, `language`, `cancel_event`,
+  `set_status()`, `set_progress()`.
+- `app.cache.ResultCache(data_dir, *, model, algorithm_version)`.
+- `app.abs_client.AbsClient(base_url, api_key, *, transport, retry_delay, max_epub_bytes, max_track_bytes)`.
+- `app.epub_parser.extract_epub_words(path) -> (list[EpubWord], language|None)`.
+- `app.aligner`: `normalize_token`, `build_book_lyrics`, `validate_book_lyrics`.
+- `app.transcriber.WhisperTranscriber(settings, *, model_factory, fallback_decoder)`
+  с методом `transcribe_track(..., language, start_offset, duration, on_progress, cancel_event)`.
+- `app.pipeline.Pipeline(settings, abs_client, transcriber, cache)` с методом `run(handle)`.
+- `app.schemas`: `EpubWord`, `AsrWord`, `AudioChapter`, `TrackInfo`, `EbookInfo`,
+  `AbsBook`, `BookLyrics`, `LyricsChapter`, `LyricsWord`, `JobRecord`, `JobError`.
+- Результат API `generatedAt` и времена job — ISO 8601 UTC; результат отдаётся как
+  `application/json; charset=utf-8` с неэкранированной кириллицей.
+
+## Важные договорённости, зафиксированные тестами
+
+- Новый `POST /v1/jobs` возвращает `queued` и `202`; кэш проверяется worker'ом.
+- `DELETE` неизвестной задачи — `404 JOB_NOT_FOUND`; завершённой — `204` no-op.
+- Отменённая задача имеет статус `cancelled` и `error.code == "CANCELLED"`.
+- Язык: задача → ABS metadata → EPUB → `WHISPER_LANGUAGE` → автоопределение.
+- Слова результата всегда берутся из EPUB; ASR-текст в `w` не попадает.
+- При отсутствии якорей — `ALIGNMENT_FAILED`; при низком покрытии задача не падает.
+- Слова из промежутка между главами относятся к ближайшей главе и зажимаются в неё.
+- Отпечаток кэша включает книгу, EPUB, треки, главы, запрошенный/дефолтный язык,
+  модель и версию алгоритма.

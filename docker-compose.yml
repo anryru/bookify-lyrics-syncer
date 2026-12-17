@@ -1,0 +1,15 @@
+services:
+  lyrics-syncer:
+    build: .
+    container_name: bookify-lyrics-syncer
+    env_file: .env
+    ports:
+      # Loopback only. Use a reverse proxy with TLS for access from the network.
+      - "127.0.0.1:8787:8787"
+    volumes:
+      # Persistent volume for models, jobs, results and cache.
+      - ./data:/data
+    restart: unless-stopped
+    # Linux, if Audiobookshelf runs on the Docker host:
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
