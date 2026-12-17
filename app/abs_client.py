@@ -193,19 +193,41 @@ class AbsClient:
                 code="NO_EPUB",
                 message="Library item has no EPUB file",
             )
-        format_value = str(raw.get("format") or "").strip()
-        filename = str(raw.get("filename") or "")
-        path = str(raw.get("path") or "")
+        # ABS 2.37+ stores file details inside ``metadata`` and uses
+        # ``ebookFormat``; older servers exposed format/filename/path directly.
+        metadata = raw.get("metadata")
+        if not isinstance(metadata, dict):
+            metadata = {}
+        format_value = str(
+            raw.get("format")
+            or raw.get("ebookFormat")
+            or metadata.get("format")
+            or ""
+        ).strip()
+        filename = str(
+            raw.get("filename") or metadata.get("filename") or ""
+        )
+        extension = str(metadata.get("ext") or "").lower()
+        path = str(raw.get("path") or metadata.get("path") or "")
         lower_format = format_value.lower()
-        if lower_format != "epub" and not filename.lower().endswith(".epub"):
+        is_epub = (
+            lower_format == "epub"
+            or filename.lower().endswith(".epub")
+            or extension == ".epub"
+        )
+        if not is_epub:
             raise AppError(
                 code="NO_EPUB",
                 message="Library item has no supported EPUB file",
             )
         updated_at = raw.get("updatedAt")
+        if updated_at is None:
+            updated_at = metadata.get("mtimeMs")
         if updated_at is not None:
             updated_at = str(updated_at)
         size = raw.get("size")
+        if size is None:
+            size = metadata.get("size")
         if not isinstance(size, int) or isinstance(size, bool):
             size = None
         return EbookInfo(

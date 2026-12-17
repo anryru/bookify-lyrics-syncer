@@ -163,6 +163,36 @@ def test_non_epub_or_non_book_is_rejected(payload):
     assert exc_info.value.code == "NO_EPUB"
 
 
+def test_new_abs_ebook_file_shape_is_supported():
+    payload = _raw_item(
+        ebook={
+            "ino": "31253003",
+            "metadata": {
+                "filename": "book.epub",
+                "ext": ".epub",
+                "path": "/audiobooks/Author/Book/book.epub",
+                "size": 3665352,
+                "mtimeMs": 1781288834068,
+            },
+            "fileType": "ebook",
+            "ebookFormat": "epub",
+            "updatedAt": 1781288841529,
+        }
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    with _client(handler) as client:
+        book = client.get_item("li_test")
+
+    assert book.ebook.format == "epub"
+    assert book.ebook.filename == "book.epub"
+    assert book.ebook.path == "/audiobooks/Author/Book/book.epub"
+    assert book.ebook.size == 3665352
+    assert book.ebook.updated_at == "1781288841529"
+
+
 def test_epub_extension_fallback_when_format_is_empty():
     payload = _raw_item(
         ebook={
