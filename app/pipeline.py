@@ -4,6 +4,7 @@ import shutil
 from pathlib import Path
 
 from app.aligner import build_book_lyrics
+from app.asr_store import AsrStore
 from app.cache import ResultCache
 from app.errors import AppError
 from app.epub_parser import extract_epub_words
@@ -20,6 +21,7 @@ class Pipeline:
         abs_client,
         transcriber,
         cache: ResultCache | None = None,
+        asr_store: AsrStore | None = None,
     ) -> None:
         self.settings = settings
         self.abs_client = abs_client
@@ -27,6 +29,12 @@ class Pipeline:
         self.cache = cache or ResultCache(
             settings.data_dir,
             model=settings.whisper_model,
+        )
+        self.asr_store = asr_store or AsrStore(
+            settings.data_dir,
+            model=settings.whisper_model,
+            device=settings.whisper_device,
+            compute_type=settings.whisper_compute_type,
         )
 
     @staticmethod
@@ -103,45 +111,94 @@ class Pipeline:
             ) or max(book.duration, 0.0)
             processed_duration = 0.0
             asr_words = []
+            asr_fingerprint = self.asr_store.fingerprint(
+                book,
+                language=selected_language,
+            )
+            if handle.force:
+                self.asr_store.clear(
+                    book.library_item_id, asr_fingerprint
+                )
             for position, track in enumerate(book.tracks):
                 self._check_cancel(handle)
-                audio_path = temporary_dir / f"track-{position}.audio"
-                self.abs_client.download_track(track, audio_path)
-                self._check_cancel(handle)
+                transcription = None
 
-                def on_progress(fraction, _track=track) -> None:
-                    if total_duration <= 0:
-                        return
-                    overall = (
-                        processed_duration
-                        + min(max(fraction, 0.0), 1.0) * max(_track.duration, 0.0)
-                    ) / total_duration
-                    self._set_progress(handle, 0.15 + 0.7 * overall)
-
-                try:
-                    transcription = self.transcriber.transcribe_track(
-                        audio_path,
-                        language=selected_language,
-                        start_offset=track.start_offset,
-                        duration=track.duration,
-                        on_progress=on_progress,
-                        cancel_event=handle.cancel_event,
+                if not handle.force:
+                    checkpoint = self.asr_store.get_track(
+                        book.library_item_id,
+                        asr_fingerprint,
+                        position,
                     )
-                except AppError:
-                    raise
-                except Exception as exc:
-                    raise AppError(
-                        code="TRANSCRIPTION_FAILED",
-                        message="Audio transcription failed",
-                    ) from exc
-                finally:
-                    audio_path.unlink(missing_ok=True)
+                    if checkpoint is not None:
+                        if selected_language is None:
+                            if checkpoint.language:
+                                detected = normalize_language(
+                                    checkpoint.language
+                                )
+                                if detected and is_supported_whisper_language(
+                                    detected
+                                ):
+                                    selected_language = detected
+                        elif (
+                            checkpoint.language is not None
+                            and normalize_language(checkpoint.language)
+                            != selected_language
+                        ):
+                            checkpoint = None
+                        if checkpoint is not None:
+                            transcription = checkpoint
+
+                if transcription is None:
+                    audio_path = temporary_dir / f"track-{position}.audio"
+                    self.abs_client.download_track(track, audio_path)
+                    self._check_cancel(handle)
+
+                    def on_progress(fraction, _track=track) -> None:
+                        if total_duration <= 0:
+                            return
+                        overall = (
+                            processed_duration
+                            + min(max(fraction, 0.0), 1.0)
+                            * max(_track.duration, 0.0)
+                        ) / total_duration
+                        self._set_progress(handle, 0.15 + 0.7 * overall)
+
+                    try:
+                        transcription = self.transcriber.transcribe_track(
+                            audio_path,
+                            language=selected_language,
+                            start_offset=track.start_offset,
+                            duration=track.duration,
+                            on_progress=on_progress,
+                            cancel_event=handle.cancel_event,
+                        )
+                    except AppError:
+                        raise
+                    except Exception as exc:
+                        raise AppError(
+                            code="TRANSCRIPTION_FAILED",
+                            message="Audio transcription failed",
+                        ) from exc
+                    finally:
+                        audio_path.unlink(missing_ok=True)
+
+                    self.asr_store.put_track(
+                        book.library_item_id,
+                        asr_fingerprint,
+                        position,
+                        transcription,
+                    )
 
                 asr_words.extend(transcription.words)
                 processed_duration += max(track.duration, 0.0)
                 if selected_language is None and transcription.language:
                     selected_language = normalize_language(
                         transcription.language
+                    )
+                if total_duration > 0:
+                    self._set_progress(
+                        handle,
+                        0.15 + 0.7 * (processed_duration / total_duration),
                     )
                 self._check_cancel(handle)
 

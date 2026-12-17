@@ -386,7 +386,8 @@ def test_changed_chapters_invalidate_cache(make_settings, make_book):
     )
 
     assert second_abs.epub_calls == 1
-    assert second_transcriber.calls
+    assert second_abs.track_calls == []
+    assert second_transcriber.calls == []
     assert result.chapters[0].chapterTitle == "Новое название"
 
 
@@ -449,6 +450,43 @@ def test_pipeline_propagates_alignment_failure(make_settings, make_book):
 
     assert exc_info.value.code == "ALIGNMENT_FAILED"
     assert not (settings.data_dir / "tmp" / handle.job_id).exists()
+
+
+def test_asr_checkpoint_is_reused_after_alignment_failure(
+    make_settings, make_book
+):
+    settings = make_settings()
+    book = make_book()
+    bad_text_epub = make_epub_bytes(
+        [("chapter.xhtml", "<p>Привет</p>")], language="ru"
+    )
+    first_transcriber = FakeTranscriber(
+        [[("другое", 0.2, 0.4)]], detected_language="ru"
+    )
+    first_pipeline, first_abs, _ = _pipeline(
+        settings, book, bad_text_epub, first_transcriber
+    )
+    with pytest.raises(AppError) as exc_info:
+        first_pipeline.run(_handle(book, job_id="job-asr-fail-1"))
+
+    assert exc_info.value.code == "ALIGNMENT_FAILED"
+    assert first_abs.track_calls == [0]
+    assert first_transcriber.calls
+
+    matching_epub = make_epub_bytes(
+        [("chapter.xhtml", "<p>другое</p>")], language="ru"
+    )
+    second_transcriber = FakeTranscriber([], detected_language="ru")
+    second_pipeline, second_abs, _ = _pipeline(
+        settings, book, matching_epub, second_transcriber
+    )
+
+    result = second_pipeline.run(_handle(book, job_id="job-asr-fail-2"))
+
+    assert second_abs.epub_calls == 1
+    assert second_abs.track_calls == []
+    assert second_transcriber.calls == []
+    assert [word.w for word in result.chapters[0].words] == ["другое"]
 
 
 def test_pipeline_propagates_abs_failure(make_settings, make_book):

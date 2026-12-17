@@ -52,6 +52,41 @@ def _chapter_for_time(time_value: float, chapters: Sequence[AudioChapter]) -> in
     return len(chapters) - 1
 
 
+def _normalize_word_timings(
+    words: Sequence[LyricsWord],
+    chapter: AudioChapter,
+) -> list[LyricsWord]:
+    """Bound words to their chapter and make word intervals monotonic.
+
+    Whisper word end timestamps can occasionally overlap the next word or
+    arrive slightly out of order.  Rejecting the whole multi-hour result for
+    that is not useful; repair the boundaries instead while keeping every
+    original EPUB token and its start time order.
+    """
+
+    if not words:
+        return []
+
+    normalized: list[LyricsWord] = []
+    previous_start = chapter.start
+    for word in words:
+        start = min(max(word.s, chapter.start), chapter.end)
+        start = max(start, previous_start)
+        start = min(start, chapter.end)
+        end = min(max(word.e, chapter.start), chapter.end)
+        end = max(end, start)
+        normalized.append(LyricsWord(w=word.w, s=start, e=end))
+        previous_start = start
+
+    for current, following in zip(normalized, normalized[1:]):
+        if current.e > following.s:
+            current.e = following.s
+
+    last = normalized[-1]
+    last.e = max(last.s, min(last.e, chapter.end))
+    return normalized
+
+
 def _distribute(
     epub_words: Sequence[EpubWord],
     indices: Sequence[int],
@@ -248,7 +283,7 @@ def build_book_lyrics(
             chapterTitle=chapter.title.strip() or f"Part {index + 1}",
             start=chapter.start,
             end=chapter.end,
-            words=grouped[index],
+            words=_normalize_word_timings(grouped[index], chapter),
         )
         for index, chapter in enumerate(chapters)
     ]

@@ -1,7 +1,7 @@
 # Тесты `bookify-lyrics-syncer`
 
 Тесты были написаны до реализации (TDD). Приложение, Docker-файлы и README уже
-реализованы под этот контракт. Локальный прогон даёт 256 passed и 2 skipped:
+реализованы под этот контракт. Локальный прогон даёт 263 passed и 2 skipped:
 интеграционный тест без реального ABS и performance-тест без явного включения.
 
 ## Как запускать
@@ -49,7 +49,8 @@ pytest -q tests/test_integration.py -m integration
 | `test_cache.py` | отпечаток кэша, инвалидация, сохранение между экземплярами |
 | `test_abs_client.py` | чтение ABS, auth/fallback token, redirects, лимиты, ошибки |
 | `test_epub_parser.py` | EPUB2/3, spine, токенизация, DRM, nav/cover, язык |
-| `test_aligner.py` | нормализация, якоря, интерполяция, главы, абсолютные времена |
+| `test_aligner.py` | нормализация, якоря, интерполяция, главы, абсолютные времена и ремонт неупорядоченных ASR-таймингов |
+| `test_asr_store.py` | ASR-чекпоинты по трекам: fingerprint, переиспользование, очистка |
 | `test_result_validation.py` | инварианты вне JSON Schema и проверка самой схемы |
 | `test_transcriber.py` | lazy-модель, слова, offsets, прогресс, отмена, fallback, ошибки |
 | `test_pipeline.py` | стадии, язык, кэш, temp-файлы, отмена, ошибки |
@@ -66,6 +67,8 @@ pytest -q tests/test_integration.py -m integration
   `JobHandle` даёт `job_id`, `library_item_id`, `force`, `language`, `cancel_event`,
   `set_status()`, `set_progress()`.
 - `app.cache.ResultCache(data_dir, *, model, algorithm_version)`.
+- `app.asr_store.AsrStore(data_dir, *, model, device, compute_type)` — сохранение
+  завершённых треков и повторное использование ASR после сбоя/перезапуска.
 - `app.abs_client.AbsClient(base_url, api_key, *, transport, retry_delay, max_epub_bytes, max_track_bytes)`.
 - `app.epub_parser.extract_epub_words(path) -> (list[EpubWord], language|None)`.
 - `app.aligner`: `normalize_token`, `build_book_lyrics`, `validate_book_lyrics`.
@@ -88,3 +91,8 @@ pytest -q tests/test_integration.py -m integration
 - Слова из промежутка между главами относятся к ближайшей главе и зажимаются в неё.
 - Отпечаток кэша включает книгу, EPUB, треки, главы, запрошенный/дефолтный язык,
   модель и версию алгоритма.
+- ASR-чекпоинты хранятся в `/data/asr`; их ключ включает выбранный язык, треки, модель
+  и настройки вычислений, но не файл EPUB и главы. `force=false` переиспользует
+  завершённые треки, `force=true` очищает их и запускает транскрибацию заново.
+- Неупорядоченные ASR `s`/`e` не отменяют многочасовую задачу: финальная сборка
+  ограничивает/выравнивает интервалы слов в границах главы.

@@ -298,6 +298,32 @@ def test_words_before_and_after_last_chapter_are_clamped():
     assert words[1].e == pytest.approx(20.0)
 
 
+def test_nonmonotonic_asr_end_times_are_repaired():
+    result = _build(
+        _epub("a", "b", "c"),
+        _asr(("a", 0.0, 3.0), ("b", 0.5, 0.8), ("c", 1.0, 1.2)),
+    )
+
+    words = result.chapters[0].words
+    assert [word.w for word in words] == ["a", "b", "c"]
+    assert [word.s for word in words] == pytest.approx([0.0, 0.5, 1.0])
+    assert [word.e for word in words] == pytest.approx([0.5, 0.8, 1.2])
+    validate_book_lyrics(result, book_duration=10.0)
+
+
+def test_nonmonotonic_asr_start_times_are_repaired():
+    result = _build(
+        _epub("a", "b", "c"),
+        _asr(("a", 0.5, 0.8), ("b", 0.2, 0.4), ("c", 1.0, 1.2)),
+    )
+
+    words = result.chapters[0].words
+    assert [word.w for word in words] == ["a", "b", "c"]
+    assert [word.s for word in words] == pytest.approx([0.5, 0.5, 1.0])
+    assert [word.e for word in words] == pytest.approx([0.5, 0.5, 1.2])
+    validate_book_lyrics(result, book_duration=10.0)
+
+
 def test_generated_at_defaults_to_utc_now():
     result = _build(
         _epub("a"),
