@@ -71,8 +71,8 @@ class Settings(BaseSettings):
     @classmethod
     def _validate_device(cls, value: str) -> str:
         normalized = value.strip().lower()
-        if normalized not in {"cpu", "cuda"}:
-            raise ValueError("WHISPER_DEVICE must be 'cpu' or 'cuda'")
+        if normalized not in {"auto", "cpu", "cuda"}:
+            raise ValueError("WHISPER_DEVICE must be 'auto', 'cpu' or 'cuda'")
         return normalized
 
     @field_validator("whisper_compute_type")

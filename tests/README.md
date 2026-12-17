@@ -1,7 +1,7 @@
 # Тесты `bookify-lyrics-syncer`
 
 Тесты были написаны до реализации (TDD). Приложение, Docker-файлы и README уже
-реализованы под этот контракт. Локальный прогон даёт 263 passed и 2 skipped:
+реализованы под этот контракт. Локальный прогон даёт 268 passed и 2 skipped:
 интеграционный тест без реального ABS и performance-тест без явного включения.
 
 ## Как запускать
@@ -43,7 +43,7 @@ pytest -q tests/test_integration.py -m integration
 
 | Файл | Этап/область |
 |---|---|
-| `test_config.py` | переменные окружения, дефолты, fail-fast, секреты в repr |
+| `test_config.py` | переменные окружения, дефолты, fail-fast, секреты в repr, `WHISPER_DEVICE=auto` |
 | `test_api_contract.py` | `/health`, `/v1`, Bearer, 422, 404, 409, 500, envelope |
 | `test_jobs.py` | job store, дедупликация, воркеры, отмена, ошибки, restart, результаты |
 | `test_cache.py` | отпечаток кэша, инвалидация, сохранение между экземплярами |
@@ -52,10 +52,10 @@ pytest -q tests/test_integration.py -m integration
 | `test_aligner.py` | нормализация, якоря, интерполяция, главы, абсолютные времена и ремонт неупорядоченных ASR-таймингов |
 | `test_asr_store.py` | ASR-чекпоинты по трекам: fingerprint, переиспользование, очистка |
 | `test_result_validation.py` | инварианты вне JSON Schema и проверка самой схемы |
-| `test_transcriber.py` | lazy-модель, слова, offsets, прогресс, отмена, fallback, ошибки |
+| `test_transcriber.py` | lazy-модель, слова, offsets, прогресс, отмена, fallback, ошибки, выбор CPU/GPU и auto-fallback |
 | `test_pipeline.py` | стадии, язык, кэш, temp-файлы, отмена, ошибки |
 | `test_end_to_end_mock.py` | API + реальный pipeline + кэш на моках |
-| `test_deployment.py` | Dockerfile, compose, `.env.example`, README, pinning |
+| `test_deployment.py` | Dockerfile, CPU/GPU compose, GPU-зависимости, `.env.example`, README, pinning |
 | `test_integration.py` | реальный запуск на ABS, маркер `integration` |
 | `test_aligner_performance.py` | масштаб 50 000 слов, маркер `performance` |
 
@@ -72,6 +72,8 @@ pytest -q tests/test_integration.py -m integration
 - `app.abs_client.AbsClient(base_url, api_key, *, transport, retry_delay, max_epub_bytes, max_track_bytes)`.
 - `app.epub_parser.extract_epub_words(path) -> (list[EpubWord], language|None)`.
 - `app.aligner`: `normalize_token`, `build_book_lyrics`, `validate_book_lyrics`.
+- `app.transcriber.resolve_whisper_runtime(settings) -> (device, compute_type)`:
+  `auto`/`cuda` выбирают CUDA при наличии GPU, иначе откатываются на CPU.
 - `app.transcriber.WhisperTranscriber(settings, *, model_factory, fallback_decoder)`
   с методом `transcribe_track(..., language, start_offset, duration, on_progress, cancel_event)`.
 - `app.pipeline.Pipeline(settings, abs_client, transcriber, cache)` с методом `run(handle)`.
@@ -96,3 +98,6 @@ pytest -q tests/test_integration.py -m integration
   завершённые треки, `force=true` очищает их и запускает транскрибацию заново.
 - Неупорядоченные ASR `s`/`e` не отменяют многочасовую задачу: финальная сборка
   ограничивает/выравнивает интервалы слов в границах главы.
+- CPU-образ остаётся по умолчанию; GPU-вариант включается
+  `docker-compose.gpu.yml` и `WHISPER_DEVICE=auto`. GPU-специфичный `float16` при
+  откате на CPU заменяется на `int8`.

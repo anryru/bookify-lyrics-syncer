@@ -1,0 +1,16 @@
+# GPU variant for NVIDIA owners:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+#
+# The regular docker-compose.yml remains CPU-only.
+services:
+  lyrics-syncer:
+    build:
+      context: .
+      args:
+        INSTALL_CUDA: "1"
+    image: lyrics-bookify-lyrics-syncer:gpu
+    environment:
+      # auto selects CUDA when the container sees a GPU, otherwise CPU.
+      WHISPER_DEVICE: auto
+      WHISPER_COMPUTE_TYPE: float16
+    gpus: all

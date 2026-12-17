@@ -1,0 +1,7 @@
+# Optional NVIDIA GPU runtime libraries for the GPU image.
+# Versions target CUDA 12.3 / cuDNN 9.x; the host NVIDIA driver must be new
+# enough for CUDA 12.3 (driver 545+).
+-r requirements.txt
+nvidia-cublas-cu12==12.3.4.1
+nvidia-cuda-nvrtc-cu12==12.3.107
+nvidia-cudnn-cu12==9.1.1.17

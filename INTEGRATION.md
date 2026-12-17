@@ -61,6 +61,16 @@ Desktop обычно используется `http://host.docker.internal:13378
 нужен `extra_hosts` с `host.docker.internal:host-gateway` либо LAN-адрес/имя сервиса
 ABS.
 
+Если у тестирующего есть NVIDIA GPU, используйте GPU-override:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+```
+
+Он включает `WHISPER_DEVICE=auto`: при доступном GPU используется CUDA, иначе сервис
+автоматически работает на CPU. Для CPU-тестирования достаточно обычного
+`docker compose up -d --build`.
+
 Остановка: `docker compose down`. Данные остаются в bind-mount `./data` (модели,
 задачи, результаты, кэш, ASR-чекпоинты). Для чистого окружения остановите контейнер и
 удалите `./data`.

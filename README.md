@@ -49,7 +49,7 @@ curl -s http://127.0.0.1:8787/health
 | `ABS_API_KEY` | — (обязательна) | Ключ Audiobookshelf на чтение |
 | `BOOKIFY_SYNCER_API_KEY` | — (обязательна) | Ключ доступа к API синкера |
 | `WHISPER_MODEL` | `small` | Модель faster-whisper |
-| `WHISPER_DEVICE` | `cpu` | `cpu` или `cuda` |
+| `WHISPER_DEVICE` | `cpu` | `cpu`, `cuda` или `auto` (GPU при наличии, иначе CPU) |
 | `WHISPER_COMPUTE_TYPE` | `int8` | Тип вычислений CTranslate2 |
 | `WHISPER_MODEL_DIR` | `/data/models` | Каталог кэша моделей |
 | `WHISPER_LANGUAGE` | пусто | Язык по умолчанию; пусто — автоопределение |
@@ -185,9 +185,39 @@ pytest -q tests/test_integration.py -m integration
 
 ## GPU
 
-По умолчанию используется CPU/`int8`. Для GPU задайте `WHISPER_DEVICE=cuda` и
-подходящий `WHISPER_COMPUTE_TYPE` (например, `float16`). Нужен образ с поддержкой
-CUDA/CTranslate2 и доступ к GPU; стандартный образ рассчитан на CPU.
+По умолчанию используется CPU/`int8`: `docker compose up -d --build`. Этот режим не
+требует NVIDIA и подходит для любых ПК, где работает Docker.
+
+Для NVIDIA GPU есть отдельный compose-override [docker-compose.gpu.yml](docker-compose.gpu.yml):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+```
+
+Он:
+
+- собирает GPU-вариант образа (`lyrics-bookify-lyrics-syncer:gpu`) с cuBLAS/cuDNN;
+- пробрасывает GPU в контейнер (`gpus: all`);
+- выставляет `WHISPER_DEVICE=auto` и `WHISPER_COMPUTE_TYPE=float16`.
+
+В режиме `auto` сервис проверяет доступность CUDA. Если GPU виден контейнеру —
+используется CUDA; если нет — автоматически выполняется откат на CPU, а
+GPU-специфичный `float16` заменяется на поддерживаемый CPU-тип. Явный
+`WHISPER_DEVICE=cuda` без доступного GPU также откатывается на CPU с предупреждением
+в логе. Вернуться на CPU-контейнер: `docker compose up -d --build` без второго файла.
+
+Требования для NVIDIA-режима:
+
+- видеокарта NVIDIA с драйвером, поддерживающим CUDA 12.3 (драйвер 545+);
+- Docker Desktop с WSL2 GPU support на Windows или NVIDIA Container Toolkit на Linux;
+- достаточно VRAM под выбранную модель: `small` обычно помещается в 4 ГБ, `medium` и
+  `large-v3` могут не поместиться;
+- архитектура образа — Linux amd64. На macOS/Apple Silicon CUDA недоступен, остаётся
+  CPU-режим.
+
+GPU-образ тяжелее CPU-образа, поэтому он собирается только при использовании
+override-файла. Пересоздание контейнера прервёт активную задачу; на время обработки
+лучше не переключать режим.
 
 ## Ограничения первой версии
 
@@ -201,8 +231,8 @@ CUDA/CTranslate2 и доступ к GPU; стандартный образ ра�
 - Нет WebSocket/SSE: прогресс передаётся polling-запросами.
 - Нет веб-UI, ролей и OAuth; наружу должен смотреть локальный порт или TLS reverse
   proxy.
-- Диаризация, перевод, озвучка, синхронизация с читалкой по CFI и обязательная
-  GPU-поддержка не входят в задачу.
+- Диаризация, перевод, озвучка и синхронизация с читалкой по CFI не входят в задачу.
+  GPU-режим опционален; обязательной GPU-поддержки нет.
 
 ## Безопасность
 

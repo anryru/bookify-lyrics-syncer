@@ -26,11 +26,13 @@ REQUIRED_ENV = {
 REQUIRED_FILES = [
     "Dockerfile",
     "docker-compose.yml",
+    "docker-compose.gpu.yml",
     ".dockerignore",
     ".env.example",
     ".gitignore",
     "README.md",
     "requirements.txt",
+    "requirements-gpu.txt",
 ]
 
 
@@ -90,6 +92,9 @@ def test_dockerfile_has_expected_runtime_and_security_properties():
     assert "/health" in lower
     assert "healthcheck" in lower
     assert "8787" in lower
+    assert "arg install_cuda=0" in lower
+    assert "requirements-gpu.txt" in lower
+    assert "ld_library_path" in lower
 
     user_lines = [
         line.strip()
@@ -131,6 +136,33 @@ def test_compose_binds_loopback_and_uses_data_volume():
     assert ports
     assert any("127.0.0.1:8787:8787" in port for port in ports)
     assert all(port.startswith("127.0.0.1:") for port in ports)
+    assert "gpus" not in service
+
+
+def test_gpu_dependencies_and_compose_override_are_pinned_and_optional():
+    names: set[str] = set()
+    for raw_line in _text("requirements-gpu.txt").splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line or line.startswith("-"):
+            continue
+        assert "==" in line, f"GPU dependency is not pinned: {raw_line!r}"
+        name = re.split(r"[<>=!~\s\[]", line, maxsplit=1)[0]
+        names.add(name.lower().replace("_", "-"))
+
+    assert {
+        "nvidia-cublas-cu12",
+        "nvidia-cudnn-cu12",
+        "nvidia-cuda-nvrtc-cu12",
+    } <= names
+
+    yaml = pytest.importorskip("yaml")
+    compose = yaml.safe_load(_text("docker-compose.gpu.yml"))
+    service = compose["services"]["lyrics-syncer"]
+    assert service["gpus"] == "all"
+    assert service["environment"]["WHISPER_DEVICE"] == "auto"
+    assert service["environment"]["WHISPER_COMPUTE_TYPE"] == "float16"
+    assert service["build"]["args"]["INSTALL_CUDA"] == "1"
+    assert service["image"].endswith(":gpu")
 
 
 def test_readme_documents_operations_contract_and_limits():

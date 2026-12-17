@@ -101,6 +101,14 @@ def test_values_are_loaded_from_environment(monkeypatch, tmp_path) -> None:
     assert settings.max_concurrent_jobs == 2
 
 
+def test_auto_whisper_device_is_accepted(monkeypatch) -> None:
+    _clear(monkeypatch)
+    _required_env(monkeypatch)
+    monkeypatch.setenv("WHISPER_DEVICE", "auto")
+
+    assert Settings(_env_file=None).whisper_device == "auto"
+
+
 def test_empty_whisper_language_means_autodetect(monkeypatch) -> None:
     _clear(monkeypatch)
     _required_env(monkeypatch)

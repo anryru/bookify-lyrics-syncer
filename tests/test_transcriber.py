@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.errors import AppError
-from app.transcriber import WhisperTranscriber
+from app.transcriber import WhisperTranscriber, resolve_whisper_runtime
 
 
 class FakeModel:
@@ -232,6 +232,65 @@ def test_initialization_is_thread_safe(make_settings, tmp_path):
     assert calls["count"] == 1
     assert len(attributes) == 2
     assert len(model.calls) == 2
+
+
+def test_auto_runtime_uses_cuda_when_available(
+    make_settings, monkeypatch
+):
+    import ctranslate2
+
+    monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: 1)
+    monkeypatch.setattr(
+        ctranslate2,
+        "get_supported_compute_types",
+        lambda device: (
+            {"float16", "int8_float16", "int8"}
+            if device == "cuda"
+            else {"int8"}
+        ),
+    )
+    settings = make_settings(
+        whisper_device="auto", whisper_compute_type="float16"
+    )
+
+    assert resolve_whisper_runtime(settings) == ("cuda", "float16")
+
+
+def test_auto_runtime_falls_back_to_cpu(make_settings, monkeypatch, caplog):
+    import ctranslate2
+
+    monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: 0)
+    monkeypatch.setattr(
+        ctranslate2,
+        "get_supported_compute_types",
+        lambda device: {"int8", "float32"} if device == "cpu" else set(),
+    )
+    settings = make_settings(
+        whisper_device="auto", whisper_compute_type="float16"
+    )
+
+    assert resolve_whisper_runtime(settings) == ("cpu", "int8")
+
+
+def test_explicit_cuda_without_gpu_falls_back_with_warning(
+    make_settings, monkeypatch, caplog
+):
+    import ctranslate2
+
+    monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: 0)
+    monkeypatch.setattr(
+        ctranslate2,
+        "get_supported_compute_types",
+        lambda device: {"int8"} if device == "cpu" else set(),
+    )
+    settings = make_settings(
+        whisper_device="cuda", whisper_compute_type="float16"
+    )
+    with caplog.at_level("WARNING"):
+        runtime = resolve_whisper_runtime(settings)
+
+    assert runtime == ("cpu", "int8")
+    assert "falling back to CPU" in caplog.text
 
 
 def test_default_model_factory_passes_settings(

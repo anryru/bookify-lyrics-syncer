@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import math
 import shutil
 import subprocess
@@ -12,6 +13,79 @@ from typing import Callable
 from app.errors import AppError
 from app.schemas import AsrWord
 from app.textnorm import is_supported_whisper_language
+
+logger = logging.getLogger(__name__)
+
+
+def _compatible_compute_type(device: str, requested: str) -> str:
+    try:
+        import ctranslate2
+
+        supported = set(ctranslate2.get_supported_compute_types(device))
+    except Exception:
+        supported = (
+            {"int8", "float32", "int16", "int8_float32"}
+            if device == "cpu"
+            else {"float16", "int8_float16", "int8", "float32"}
+        )
+    if requested in supported:
+        return requested
+    preferences = (
+        ("int8", "float32", "int16", "int8_float32")
+        if device == "cpu"
+        else ("float16", "int8_float16", "int8", "float32")
+    )
+    for candidate in preferences:
+        if candidate in supported:
+            return candidate
+    return "float32"
+
+
+def resolve_whisper_runtime(settings) -> tuple[str, str]:
+    """Resolve ``auto``/``cuda`` to a usable Whisper device and compute type.
+
+    A GPU is optional: if it is not visible to the container, the service falls
+    back to CPU instead of failing a long job.  CPU users keep their configured
+    CPU compute type; GPU-specific float16 is mapped to a CPU-supported type.
+    """
+
+    requested_device = str(getattr(settings, "whisper_device", "cpu")).lower()
+    requested_compute = str(
+        getattr(settings, "whisper_compute_type", "int8")
+    ).strip()
+    device = "cpu"
+
+    if requested_device in {"auto", "cuda"}:
+        cuda_count = 0
+        try:
+            import ctranslate2
+
+            cuda_count = int(ctranslate2.get_cuda_device_count())
+        except Exception:
+            cuda_count = 0
+        if cuda_count > 0:
+            device = "cuda"
+            logger.info("Using NVIDIA CUDA for Whisper")
+        else:
+            if requested_device == "cuda":
+                logger.warning(
+                    "CUDA was requested but no NVIDIA GPU is available; "
+                    "falling back to CPU"
+                )
+            else:
+                logger.info(
+                    "No NVIDIA GPU is available; using CPU for Whisper"
+                )
+
+    compute_type = _compatible_compute_type(device, requested_compute)
+    if compute_type != requested_compute:
+        logger.info(
+            "Compute type %s is not supported on %s; using %s",
+            requested_compute,
+            device,
+            compute_type,
+        )
+    return device, compute_type
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,10 +145,13 @@ class WhisperTranscriber:
                 else:
                     from faster_whisper import WhisperModel
 
+                    device, compute_type = resolve_whisper_runtime(
+                        self.settings
+                    )
                     self._model = WhisperModel(
                         self.settings.whisper_model,
-                        device=self.settings.whisper_device,
-                        compute_type=self.settings.whisper_compute_type,
+                        device=device,
+                        compute_type=compute_type,
                         download_root=self.settings.whisper_model_dir,
                     )
             except Exception as exc:
