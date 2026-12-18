@@ -20,6 +20,7 @@ ENV_KEYS = (
     "DATA_DIR",
     "PORT",
     "MAX_CONCURRENT_JOBS",
+    "ASR_CHUNK_SECONDS",
 )
 
 
@@ -49,6 +50,7 @@ def test_defaults_match_the_contract(monkeypatch) -> None:
     assert settings.data_dir == Path("/data")
     assert settings.port == 8787
     assert settings.max_concurrent_jobs == 1
+    assert settings.asr_chunk_seconds == 900
 
 
 def test_required_keys_missing_fail_fast(monkeypatch) -> None:
@@ -87,6 +89,7 @@ def test_values_are_loaded_from_environment(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("DATA_DIR", str(data_dir))
     monkeypatch.setenv("PORT", "9001")
     monkeypatch.setenv("MAX_CONCURRENT_JOBS", "2")
+    monkeypatch.setenv("ASR_CHUNK_SECONDS", "1200")
 
     settings = Settings(_env_file=None)
 
@@ -98,7 +101,17 @@ def test_values_are_loaded_from_environment(monkeypatch, tmp_path) -> None:
     assert settings.whisper_language == "ru-RU"
     assert settings.data_dir == data_dir
     assert settings.port == 9001
+    assert settings.asr_chunk_seconds == 1200
     assert settings.max_concurrent_jobs == 2
+
+
+def test_asr_chunk_seconds_must_stay_in_safe_range(monkeypatch) -> None:
+    _clear(monkeypatch)
+    _required_env(monkeypatch)
+    monkeypatch.setenv("ASR_CHUNK_SECONDS", "10")
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
 
 
 def test_auto_whisper_device_is_accepted(monkeypatch) -> None:

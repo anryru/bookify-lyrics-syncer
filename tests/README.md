@@ -1,7 +1,7 @@
 # Тесты `bookify-lyrics-syncer`
 
 Тесты были написаны до реализации (TDD). Приложение, Docker-файлы и README уже
-реализованы под этот контракт. Локальный прогон даёт 277 passed и 2 skipped:
+реализованы под этот контракт. Локальный прогон даёт 290 passed и 2 skipped:
 интеграционный тест без реального ABS и performance-тест без явного включения.
 
 ## Как запускать
@@ -43,14 +43,16 @@ pytest -q tests/test_integration.py -m integration
 
 | Файл | Этап/область |
 |---|---|
-| `test_config.py` | переменные окружения, дефолты, fail-fast, секреты в repr, `WHISPER_DEVICE=auto` |
+| `test_config.py` | переменные окружения, дефолты, fail-fast, секреты в repr, `WHISPER_DEVICE=auto`, `ASR_CHUNK_SECONDS` |
 | `test_api_contract.py` | `/health`, `/v1`, Bearer, 422, 404, 409, 500, envelope |
 | `test_jobs.py` | job store, дедупликация, воркеры, отмена, ошибки, restart, результаты |
 | `test_cache.py` | отпечаток кэша, инвалидация, сохранение между экземплярами |
 | `test_abs_client.py` | чтение ABS, auth/fallback token, redirects, лимиты, ошибки, callback прогресса скачивания |
 | `test_epub_parser.py` | EPUB2/3, spine, токенизация, DRM, nav/cover, язык |
 | `test_aligner.py` | нормализация, якоря, интерполяция, главы, абсолютные времена и ремонт неупорядоченных ASR-таймингов |
-| `test_asr_store.py` | ASR-чекпоинты по трекам: fingerprint, переиспользование, очистка |
+| `test_asr_store.py` | ASR-чекпоинты по трекам и кускам: fingerprint, переиспользование, очистка |
+| `test_audio_chunks.py` | разбиение длинного аудио на куски и вызов ffmpeg для bounded extraction |
+| `test_pipeline_chunking.py` | chunked-транскрибация длинного трека, resume по кускам, язык и логи |
 | `test_result_validation.py` | инварианты вне JSON Schema и проверка самой схемы |
 | `test_transcriber.py` | lazy-модель, слова, offsets, прогресс, отмена, fallback, ошибки, выбор CPU/GPU, auto-fallback, логи загрузки модели |
 | `test_pipeline.py` | стадии, язык, кэш, temp-файлы, отмена, ошибки |
@@ -69,7 +71,10 @@ pytest -q tests/test_integration.py -m integration
   `set_status()`, `set_progress()`.
 - `app.cache.ResultCache(data_dir, *, model, algorithm_version)`.
 - `app.asr_store.AsrStore(data_dir, *, model, device, compute_type)` — сохранение
-  завершённых треков и повторное использование ASR после сбоя/перезапуска.
+  завершённых треков и кусков, повторное использование ASR после сбоя/перезапуска.
+- `app.audio_chunks`: `AudioChunk`, `plan_audio_chunks(duration, chunk_seconds)`,
+  `extract_audio_chunk(source, destination, *, start, duration)`.
+- `Settings.asr_chunk_seconds` (env `ASR_CHUNK_SECONDS`, default 900, 60–3600).
 - `app.abs_client.AbsClient(base_url, api_key, *, transport, retry_delay, max_epub_bytes, max_track_bytes)`.
 - `app.epub_parser.extract_epub_words(path) -> (list[EpubWord], language|None)`.
 - `app.aligner`: `normalize_token`, `build_book_lyrics`, `validate_book_lyrics`.
@@ -112,3 +117,6 @@ pytest -q tests/test_integration.py -m integration
   логируются всегда, прогресс — не чаще 10 секунд или 5 п.п. Скачивание трека
   логируется с байтами/процентом, модель — с `loading`/`loaded` и устройством.
   Секреты и текст книги в лог не попадают; API и формат результата не меняются.
+- Длинный аудиотрек режется на куски по `ASR_CHUNK_SECONDS`; каждый кусок
+  транскрибируется отдельно и сохраняется в ASR-чекпоинт. `track=N/M` — это
+  аудиотреки, а не главы EPUB; количество глав отдельно пишется как `chapters=...`.

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from app.asr_store import AsrStore
+from app.audio_chunks import AudioChunk
 from app.schemas import AsrWord, AudioChapter, EbookInfo
 from app.transcriber import TranscriptionResult
 
@@ -47,6 +48,54 @@ def test_asr_store_round_trip_and_reopen(make_settings, make_book):
     assert [w.w for w in loaded_second.words] == ["три"]
     assert reopened.get_track(book.library_item_id, fingerprint, 2) is None
     assert reopened.get_track("li_other", fingerprint, 0) is None
+
+
+def test_asr_store_round_trips_chunk_checkpoints(
+    make_settings, make_book
+):
+    settings = make_settings()
+    book = make_book()
+    store = _store(settings)
+    fingerprint = store.fingerprint(book, language="ru")
+    chunk = AudioChunk(index=2, start=1800.0, duration=900.0)
+    result = TranscriptionResult(
+        words=[AsrWord("один", 1800.2, 1800.4)],
+        language="ru",
+    )
+
+    store.put_chunk(
+        book.library_item_id,
+        fingerprint,
+        0,
+        chunk,
+        900,
+        result,
+    )
+
+    reopened = _store(settings)
+    loaded = reopened.get_chunk(
+        book.library_item_id, fingerprint, 0, chunk, 900
+    )
+    assert loaded is not None
+    assert loaded.language == "ru"
+    assert [(word.w, word.s, word.e) for word in loaded.words] == [
+        ("один", 1800.2, 1800.4)
+    ]
+    assert (
+        reopened.get_chunk(book.library_item_id, fingerprint, 0, chunk, 600)
+        is None
+    )
+    assert (
+        reopened.get_chunk(
+            book.library_item_id,
+            fingerprint,
+            0,
+            AudioChunk(index=3, start=2700.0, duration=900.0),
+            900,
+        )
+        is None
+    )
+    assert reopened.get_track(book.library_item_id, fingerprint, 0) is None
 
 
 def test_asr_store_clear_removes_only_one_fingerprint(

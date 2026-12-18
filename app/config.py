@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     data_dir: Path = Path("/data")
     port: int = Field(default=8787, ge=1, le=65535)
     max_concurrent_jobs: int = Field(default=1, ge=1)
+    # Long single-file books are decoded in bounded windows; this is also the
+    # checkpoint granularity for their ASR progress.
+    asr_chunk_seconds: int = Field(default=900, ge=60, le=3600)
 
     # Internal safety limits. They are configurable for unusual libraries but
     # are deliberately not part of the public API contract.

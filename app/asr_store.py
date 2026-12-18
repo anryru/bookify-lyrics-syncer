@@ -7,16 +7,16 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from app.audio_chunks import AudioChunk
 from app.schemas import AsrWord
 from app.transcriber import TranscriptionResult
 
 
 class AsrStore:
-    """Durable per-track transcription checkpoints.
+    """Durable transcription checkpoints.
 
-    Transcription is by far the most expensive stage.  Keeping each completed
-    track on disk lets a retry reuse finished tracks if alignment or a later
-    stage fails, or if the container restarts mid-book.
+    Short tracks are saved whole; long single-file tracks are saved per audio
+    chunk so a retry can resume after the last completed chunk.
     """
 
     FORMAT_VERSION = 1
@@ -82,23 +82,49 @@ class AsrStore:
             / f"track-{position}.json"
         )
 
+    def _chunk_path(
+        self,
+        library_item_id: str,
+        fingerprint: str,
+        position: int,
+        chunk: AudioChunk,
+    ) -> Path:
+        if position < 0:
+            raise ValueError("track position must be non-negative")
+        if chunk.index < 0:
+            raise ValueError("chunk index must be non-negative")
+        return (
+            self._book_dir(library_item_id)
+            / fingerprint
+            / f"track-{position}.chunk-{chunk.index}.json"
+        )
+
     def clear(self, library_item_id: str, fingerprint: str) -> None:
         """Remove all track checkpoints for one transcription fingerprint."""
 
         directory = self._book_dir(library_item_id) / fingerprint
         shutil.rmtree(directory, ignore_errors=True)
 
-    def get_track(
+    def _read_result(
         self,
-        library_item_id: str,
-        fingerprint: str,
-        position: int,
+        path: Path,
+        *,
+        metadata: dict | None = None,
     ) -> TranscriptionResult | None:
-        path = self._track_path(library_item_id, fingerprint, position)
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             if raw.get("format_version") != self.FORMAT_VERSION:
                 return None
+            if metadata is not None:
+                for key, expected in metadata.items():
+                    if key not in raw:
+                        return None
+                    actual = raw[key]
+                    if isinstance(expected, float):
+                        if abs(float(actual) - expected) > 1e-6:
+                            return None
+                    elif actual != expected:
+                        return None
             words = [
                 AsrWord(
                     w=str(item["w"]),
@@ -114,23 +140,8 @@ class AsrStore:
         except (FileNotFoundError, OSError, ValueError, KeyError, TypeError):
             return None
 
-    def put_track(
-        self,
-        library_item_id: str,
-        fingerprint: str,
-        position: int,
-        transcription,
-    ) -> None:
-        path = self._track_path(library_item_id, fingerprint, position)
+    def _write_result(self, path: Path, payload: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "format_version": self.FORMAT_VERSION,
-            "language": transcription.language,
-            "words": [
-                {"w": word.w, "s": word.s, "e": word.e}
-                for word in transcription.words
-            ],
-        }
         data = json.dumps(
             payload,
             ensure_ascii=False,
@@ -150,3 +161,85 @@ class AsrStore:
             os.replace(temporary_path, path)
         finally:
             temporary_path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _result_payload(transcription) -> dict:
+        return {
+            "format_version": AsrStore.FORMAT_VERSION,
+            "language": transcription.language,
+            "words": [
+                {"w": word.w, "s": word.s, "e": word.e}
+                for word in transcription.words
+            ],
+        }
+
+    def get_track(
+        self,
+        library_item_id: str,
+        fingerprint: str,
+        position: int,
+    ) -> TranscriptionResult | None:
+        return self._read_result(
+            self._track_path(library_item_id, fingerprint, position)
+        )
+
+    def put_track(
+        self,
+        library_item_id: str,
+        fingerprint: str,
+        position: int,
+        transcription,
+    ) -> None:
+        self._write_result(
+            self._track_path(library_item_id, fingerprint, position),
+            self._result_payload(transcription),
+        )
+
+    def get_chunk(
+        self,
+        library_item_id: str,
+        fingerprint: str,
+        position: int,
+        chunk: AudioChunk,
+        chunk_seconds: int,
+    ) -> TranscriptionResult | None:
+        return self._read_result(
+            self._chunk_path(
+                library_item_id,
+                fingerprint,
+                position,
+                chunk,
+            ),
+            metadata={
+                "chunk_seconds": int(chunk_seconds),
+                "start": float(chunk.start),
+                "duration": float(chunk.duration),
+            },
+        )
+
+    def put_chunk(
+        self,
+        library_item_id: str,
+        fingerprint: str,
+        position: int,
+        chunk: AudioChunk,
+        chunk_seconds: int,
+        transcription,
+    ) -> None:
+        payload = self._result_payload(transcription)
+        payload.update(
+            {
+                "chunk_seconds": int(chunk_seconds),
+                "start": float(chunk.start),
+                "duration": float(chunk.duration),
+            }
+        )
+        self._write_result(
+            self._chunk_path(
+                library_item_id,
+                fingerprint,
+                position,
+                chunk,
+            ),
+            payload,
+        )

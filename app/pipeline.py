@@ -7,6 +7,7 @@ from pathlib import Path
 
 from app.aligner import build_book_lyrics
 from app.asr_store import AsrStore
+from app.audio_chunks import extract_audio_chunk, plan_audio_chunks
 from app.cache import ResultCache
 from app.errors import AppError
 from app.epub_parser import extract_epub_words
@@ -19,6 +20,7 @@ from app.progress import (
 )
 from app.schemas import BookLyrics
 from app.textnorm import is_supported_whisper_language, normalize_language
+from app.transcriber import TranscriptionResult
 
 
 class Pipeline:
@@ -131,12 +133,17 @@ class Pipeline:
             transcription_started = time.monotonic()
             progress_throttle = ProgressThrottle()
             reused_tracks = 0
+            reused_chunks = 0
+            chunk_seconds = int(
+                getattr(self.settings, "asr_chunk_seconds", 900)
+            )
             self.logger.info(
-                "job=%s item=%s transcribing tracks=%d duration=%s "
-                "model=%s language=%s",
+                "job=%s item=%s transcribing tracks=%d chapters=%d "
+                "duration=%s model=%s language=%s",
                 handle.job_id,
                 book.library_item_id,
                 track_count,
+                len(book.chapters),
                 format_duration(total_duration),
                 self.settings.whisper_model,
                 selected_language or "auto",
@@ -168,6 +175,161 @@ class Pipeline:
                 self.asr_store.clear(
                     book.library_item_id, asr_fingerprint
                 )
+
+            def transcribe_chunks(
+                audio_path,
+                track,
+                position,
+                language,
+                chunks,
+            ):
+                combined_words = []
+                reused = 0
+                for chunk in chunks:
+                    self._check_cancel(handle)
+                    cached = None
+                    if not handle.force:
+                        cached = self.asr_store.get_chunk(
+                            book.library_item_id,
+                            asr_fingerprint,
+                            position,
+                            chunk,
+                            chunk_seconds,
+                        )
+                        if cached is not None:
+                            if language is None:
+                                if cached.language:
+                                    detected = normalize_language(
+                                        cached.language
+                                    )
+                                    if detected and is_supported_whisper_language(
+                                        detected
+                                    ):
+                                        language = detected
+                            elif (
+                                cached.language is not None
+                                and normalize_language(cached.language)
+                                != language
+                            ):
+                                cached = None
+
+                    from_cache = cached is not None
+                    if cached is not None:
+                        transcription = cached
+                        reused += 1
+                    else:
+                        chunk_path = (
+                            temporary_dir
+                            / f"track-{position}.chunk-{chunk.index}.wav"
+                        )
+                        self.logger.info(
+                            "job=%s item=%s preparing chunk=%d/%d "
+                            "track=%d/%d start=%s duration=%s",
+                            handle.job_id,
+                            book.library_item_id,
+                            chunk.index + 1,
+                            len(chunks),
+                            position + 1,
+                            track_count,
+                            format_duration(chunk.start),
+                            format_duration(chunk.duration),
+                        )
+
+                        def on_chunk_progress(
+                            fraction,
+                            _chunk=chunk,
+                        ) -> None:
+                            if total_duration <= 0:
+                                return
+                            overall = (
+                                processed_duration
+                                + _chunk.start
+                                + min(max(fraction, 0.0), 1.0)
+                                * _chunk.duration
+                            ) / total_duration
+                            api_progress = 0.15 + 0.7 * overall
+                            self._set_progress(handle, api_progress)
+                            report_progress(
+                                api_progress,
+                                position,
+                                f" chunk={_chunk.index + 1}/{len(chunks)}",
+                            )
+
+                        try:
+                            extract_audio_chunk(
+                                audio_path,
+                                chunk_path,
+                                start=chunk.start,
+                                duration=chunk.duration,
+                            )
+                            self._check_cancel(handle)
+                            transcription = (
+                                self.transcriber.transcribe_track(
+                                    chunk_path,
+                                    language=language,
+                                    start_offset=(
+                                        track.start_offset + chunk.start
+                                    ),
+                                    duration=chunk.duration,
+                                    on_progress=on_chunk_progress,
+                                    cancel_event=handle.cancel_event,
+                                )
+                            )
+                        except AppError:
+                            raise
+                        except Exception as exc:
+                            raise AppError(
+                                code="TRANSCRIPTION_FAILED",
+                                message="Audio transcription failed",
+                            ) from exc
+                        finally:
+                            chunk_path.unlink(missing_ok=True)
+
+                        self.asr_store.put_chunk(
+                            book.library_item_id,
+                            asr_fingerprint,
+                            position,
+                            chunk,
+                            chunk_seconds,
+                            transcription,
+                        )
+                        if language is None and transcription.language:
+                            language = normalize_language(
+                                transcription.language
+                            )
+
+                    combined_words.extend(transcription.words)
+                    if total_duration > 0:
+                        api_progress = (
+                            0.15
+                            + 0.7
+                            * (
+                                (
+                                    processed_duration
+                                    + chunk.start
+                                    + chunk.duration
+                                )
+                                / total_duration
+                            )
+                        )
+                        self._set_progress(handle, api_progress)
+                        report_progress(
+                            api_progress,
+                            position,
+                            f" chunk={chunk.index + 1}/{len(chunks)}"
+                            + (" cached" if from_cache else ""),
+                        )
+                    self._check_cancel(handle)
+
+                return (
+                    TranscriptionResult(
+                        words=combined_words,
+                        language=language,
+                    ),
+                    language,
+                    reused,
+                )
+
             for position, track in enumerate(book.tracks):
                 self._check_cancel(handle)
                 transcription = None
@@ -262,47 +424,68 @@ class Pipeline:
                         format_bytes(audio_path.stat().st_size),
                     )
 
-                    def on_progress(
-                        fraction,
-                        _track=track,
-                        _position=position,
-                    ) -> None:
-                        if total_duration <= 0:
-                            return
-                        overall = (
-                            processed_duration
-                            + min(max(fraction, 0.0), 1.0)
-                            * max(_track.duration, 0.0)
-                        ) / total_duration
-                        api_progress = 0.15 + 0.7 * overall
-                        self._set_progress(handle, api_progress)
-                        report_progress(api_progress, _position)
-
-                    try:
-                        transcription = self.transcriber.transcribe_track(
-                            audio_path,
-                            language=selected_language,
-                            start_offset=track.start_offset,
-                            duration=track.duration,
-                            on_progress=on_progress,
-                            cancel_event=handle.cancel_event,
-                        )
-                    except AppError:
-                        raise
-                    except Exception as exc:
-                        raise AppError(
-                            code="TRANSCRIPTION_FAILED",
-                            message="Audio transcription failed",
-                        ) from exc
-                    finally:
-                        audio_path.unlink(missing_ok=True)
-
-                    self.asr_store.put_track(
-                        book.library_item_id,
-                        asr_fingerprint,
-                        position,
-                        transcription,
+                    chunks = plan_audio_chunks(
+                        max(track.duration, 0.0),
+                        chunk_seconds,
                     )
+                    if len(chunks) > 1:
+                        (
+                            transcription,
+                            selected_language,
+                            reused_here,
+                        ) = transcribe_chunks(
+                            audio_path,
+                            track,
+                            position,
+                            selected_language,
+                            chunks,
+                        )
+                        reused_chunks += reused_here
+                        from_checkpoint = reused_here == len(chunks)
+                        audio_path.unlink(missing_ok=True)
+                    else:
+
+                        def on_progress(
+                            fraction,
+                            _track=track,
+                            _position=position,
+                        ) -> None:
+                            if total_duration <= 0:
+                                return
+                            overall = (
+                                processed_duration
+                                + min(max(fraction, 0.0), 1.0)
+                                * max(track.duration, 0.0)
+                            ) / total_duration
+                            api_progress = 0.15 + 0.7 * overall
+                            self._set_progress(handle, api_progress)
+                            report_progress(api_progress, _position)
+
+                        try:
+                            transcription = self.transcriber.transcribe_track(
+                                audio_path,
+                                language=selected_language,
+                                start_offset=track.start_offset,
+                                duration=track.duration,
+                                on_progress=on_progress,
+                                cancel_event=handle.cancel_event,
+                            )
+                        except AppError:
+                            raise
+                        except Exception as exc:
+                            raise AppError(
+                                code="TRANSCRIPTION_FAILED",
+                                message="Audio transcription failed",
+                            ) from exc
+                        finally:
+                            audio_path.unlink(missing_ok=True)
+
+                        self.asr_store.put_track(
+                            book.library_item_id,
+                            asr_fingerprint,
+                            position,
+                            transcription,
+                        )
 
                 asr_words.extend(transcription.words)
                 processed_duration += max(track.duration, 0.0)
@@ -327,11 +510,12 @@ class Pipeline:
 
             self.logger.info(
                 "job=%s item=%s transcription_complete tracks=%d "
-                "reused_tracks=%d elapsed=%s",
+                "reused_tracks=%d reused_chunks=%d elapsed=%s",
                 handle.job_id,
                 book.library_item_id,
                 track_count,
                 reused_tracks,
+                reused_chunks,
                 format_duration(time.monotonic() - transcription_started),
             )
             handle.set_status("aligning")

@@ -56,6 +56,7 @@ curl -s http://127.0.0.1:8787/health
 | `DATA_DIR` | `/data` | Временные файлы, задачи, результаты, кэш |
 | `PORT` | `8787` | Порт HTTP API внутри контейнера |
 | `MAX_CONCURRENT_JOBS` | `1` | Число одновременно обрабатываемых задач |
+| `ASR_CHUNK_SECONDS` | `900` | Размер куска длинного аудиотрека для ASR (60–3600 секунд) |
 
 `ABS_URL` должен быть доступен **из контейнера**. Не используйте `localhost`: внутри
 Docker это адрес самого синкера. Для Audiobookshelf на хосте Docker Desktop обычно
@@ -93,6 +94,16 @@ named volume.
 Ключ чекпоинта зависит от аудиотреков, языка, модели и настроек вычислений, но не от
 глав EPUB: изменение глав не требует повторной транскрибации. `force: true` очищает
 чекпоинты этого запуска и выполняет транскрибацию заново.
+
+Если книга пришла одним длинным аудиофайлом (например, 12 часов), он режется на
+куски по `ASR_CHUNK_SECONDS` перед передачей в faster-whisper. Это нужно потому, что
+faster-whisper декодирует весь переданный файл в память до первого сегмента;
+целиком 12-часовой файл занимает гигабайты и не даёт прогресса. Куски
+транскрибируются последовательно, после каждого сохраняется чекпоинт, а при
+повторном запуске готовые куски переиспользуются.
+
+`track=N/M` в логах — это количество **аудиотреков**, а не глав EPUB. Главы книги
+применяются на финальном `aligning`; в логах отдельно выводится `chapters=...`.
 
 ## Модели Whisper и офлайн-режим
 
@@ -175,14 +186,15 @@ docker compose logs -f lyrics-syncer
 ```text
 2026-12-18T03:00:00+0000 INFO job=<uuid> item=<li> created force=False language=None
 2026-12-18T03:00:01+0000 INFO job=<uuid> item=<li> stage=parsing progress=n/a
-2026-12-18T03:00:02+0000 INFO job=<uuid> item=<li> transcribing tracks=204 duration=21h12m00s model=small language=ru
-2026-12-18T03:00:03+0000 INFO job=<uuid> item=<li> preparing track=1/204 duration=6m14s
-2026-12-18T03:00:17+0000 INFO job=<uuid> item=<li> downloading [##########..........] 50.0% bytes=8.4 MB total=16.8 MB track=1/204
-2026-12-18T03:00:32+0000 INFO job=<uuid> item=<li> downloaded track=1/204 bytes=16.8 MB
-2026-12-18T03:00:32+0000 INFO loading Whisper model model=small device=cuda compute_type=float16
-2026-12-18T03:00:35+0000 INFO Whisper model loaded model=small device=cuda
-2026-12-18T03:01:00+0000 INFO job=<uuid> item=<li> transcribing [#########...........] 44.0% progress=0.440 track=42/204
-2026-12-18T04:23:00+0000 INFO job=<uuid> item=<li> transcription_complete tracks=204 reused_tracks=0 elapsed=1h22m58s
+2026-12-18T03:00:02+0000 INFO job=<uuid> item=<li> transcribing tracks=1 chapters=120 duration=12h06m50s model=small language=ru
+2026-12-18T03:00:03+0000 INFO job=<uuid> item=<li> preparing track=1/1 duration=12h06m50s
+2026-12-18T03:00:17+0000 INFO job=<uuid> item=<li> downloading [##########..........] 50.0% bytes=347.7 MB total=695.4 MB track=1/1
+2026-12-18T03:00:32+0000 INFO job=<uuid> item=<li> downloaded track=1/1 bytes=695.4 MB
+2026-12-18T03:00:33+0000 INFO job=<uuid> item=<li> preparing chunk=1/49 track=1/1 start=0s duration=15m00s
+2026-12-18T03:00:34+0000 INFO loading Whisper model model=small device=cuda compute_type=float16
+2026-12-18T03:00:38+0000 INFO Whisper model loaded model=small device=cuda
+2026-12-18T03:01:00+0000 INFO job=<uuid> item=<li> transcribing [#########...........] 44.0% progress=0.440 track=1/1 chunk=1/49
+2026-12-18T04:23:00+0000 INFO job=<uuid> item=<li> transcription_complete tracks=1 reused_tracks=0 reused_chunks=0 elapsed=1h22m58s
 2026-12-18T04:23:01+0000 INFO job=<uuid> item=<li> done elapsed=1h23m00s words=235871
 ```
 
@@ -192,7 +204,9 @@ docker compose logs -f lyrics-syncer
 файла, а модель Whisper отдельно логирует `loading`/`loaded` с устройством и compute
 type. Прогресс обновляется не чаще чем раз в 10 секунд или при изменении на 5
 процентов; в строке есть ASCII-полоса, процент, значение `progress` и номер трека.
-Для пользователей ASR-чекпоинтов выводится число повторно использованных треков.
+Для ASR-чекпоинтов выводится число повторно использованных треков и кусков. Длинные
+треки режутся на куски по `ASR_CHUNK_SECONDS`, и прогресс идёт по `chunk=N/M`, а не
+только по `track=1/1`.
 При ошибке, отмене или `INTERRUPTED` пишется итоговая причина без текста книги,
 аудио и секретов. Формат API и результата не меняется. Во время polling-запросов
 статуса дополнительных строк прогресса нет.
