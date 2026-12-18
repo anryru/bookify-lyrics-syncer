@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -349,6 +350,36 @@ def test_default_model_factory_passes_settings(
             "download_root": settings.whisper_model_dir,
         }
     ]
+
+
+def test_model_load_is_logged(make_settings, tmp_path, monkeypatch, caplog):
+    import faster_whisper
+
+    class FakeWhisperModel:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def transcribe(self, _audio, **_kwargs):
+            return iter([]), SimpleNamespace(language="ru")
+
+    monkeypatch.setattr(faster_whisper, "WhisperModel", FakeWhisperModel)
+    settings = make_settings(
+        whisper_model="tiny",
+        whisper_device="cpu",
+        whisper_compute_type="int8",
+    )
+    logger = logging.getLogger("test.model.load")
+    logger.setLevel(logging.INFO)
+    logger.propagate = True
+    transcriber = WhisperTranscriber(settings, logger=logger)
+    caplog.set_level(logging.INFO, logger="test.model.load")
+
+    transcriber.transcribe_track(
+        _audio(tmp_path), language="ru", duration=1.0
+    )
+
+    assert "loading Whisper model model=tiny device=cpu" in caplog.text
+    assert "Whisper model loaded model=tiny device=cpu" in caplog.text
 
 
 def test_model_initialization_failure_is_transcription_failed(make_settings, tmp_path):

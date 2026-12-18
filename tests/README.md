@@ -1,7 +1,7 @@
 # Тесты `bookify-lyrics-syncer`
 
 Тесты были написаны до реализации (TDD). Приложение, Docker-файлы и README уже
-реализованы под этот контракт. Локальный прогон даёт 275 passed и 2 skipped:
+реализованы под этот контракт. Локальный прогон даёт 277 passed и 2 skipped:
 интеграционный тест без реального ABS и performance-тест без явного включения.
 
 ## Как запускать
@@ -47,12 +47,12 @@ pytest -q tests/test_integration.py -m integration
 | `test_api_contract.py` | `/health`, `/v1`, Bearer, 422, 404, 409, 500, envelope |
 | `test_jobs.py` | job store, дедупликация, воркеры, отмена, ошибки, restart, результаты |
 | `test_cache.py` | отпечаток кэша, инвалидация, сохранение между экземплярами |
-| `test_abs_client.py` | чтение ABS, auth/fallback token, redirects, лимиты, ошибки |
+| `test_abs_client.py` | чтение ABS, auth/fallback token, redirects, лимиты, ошибки, callback прогресса скачивания |
 | `test_epub_parser.py` | EPUB2/3, spine, токенизация, DRM, nav/cover, язык |
 | `test_aligner.py` | нормализация, якоря, интерполяция, главы, абсолютные времена и ремонт неупорядоченных ASR-таймингов |
 | `test_asr_store.py` | ASR-чекпоинты по трекам: fingerprint, переиспользование, очистка |
 | `test_result_validation.py` | инварианты вне JSON Schema и проверка самой схемы |
-| `test_transcriber.py` | lazy-модель, слова, offsets, прогресс, отмена, fallback, ошибки, выбор CPU/GPU и auto-fallback |
+| `test_transcriber.py` | lazy-модель, слова, offsets, прогресс, отмена, fallback, ошибки, выбор CPU/GPU, auto-fallback, логи загрузки модели |
 | `test_pipeline.py` | стадии, язык, кэш, temp-файлы, отмена, ошибки |
 | `test_progress_logging.py` | stdout-логгер, throttling, прогресс-бар, lifecycle/ошибки в логах |
 | `test_end_to_end_mock.py` | API + реальный pipeline + кэш на моках |
@@ -75,8 +75,10 @@ pytest -q tests/test_integration.py -m integration
 - `app.aligner`: `normalize_token`, `build_book_lyrics`, `validate_book_lyrics`.
 - `app.transcriber.resolve_whisper_runtime(settings) -> (device, compute_type)`:
   `auto`/`cuda` выбирают CUDA при наличии GPU, иначе откатываются на CPU.
-- `app.transcriber.WhisperTranscriber(settings, *, model_factory, fallback_decoder)`
+- `app.transcriber.WhisperTranscriber(settings, *, model_factory, fallback_decoder, logger)`
   с методом `transcribe_track(..., language, start_offset, duration, on_progress, cancel_event)`.
+- `app.abs_client.AbsClient.download_track(..., on_progress=(downloaded, total))` —
+  необязательный callback для логов скачивания.
 - `app.pipeline.Pipeline(settings, abs_client, transcriber, cache, asr_store, logger)`
   с методом `run(handle)`.
 - `app.logging_config.configure_logging()` и `get_logger(component)` — отдельный
@@ -107,5 +109,6 @@ pytest -q tests/test_integration.py -m integration
   `docker-compose.gpu.yml` и `WHISPER_DEVICE=auto`. GPU-специфичный `float16` при
   откате на CPU заменяется на `int8`.
 - Консольный прогресс пишется в stdout через логгер `lyrics_syncer`, стадии задач
-  логируются всегда, прогресс — не чаще 10 секунд или 5 п.п. Секреты и текст книги
-  в лог не попадают; API и формат результата не меняются.
+  логируются всегда, прогресс — не чаще 10 секунд или 5 п.п. Скачивание трека
+  логируется с байтами/процентом, модель — с `loading`/`loaded` и устройством.
+  Секреты и текст книги в лог не попадают; API и формат результата не меняются.

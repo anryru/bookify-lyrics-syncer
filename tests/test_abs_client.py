@@ -508,6 +508,35 @@ def test_download_track_uses_bearer_for_same_origin(tmp_path, make_book):
     assert all(request.method == "GET" for request in seen)
 
 
+def test_download_track_reports_progress_and_total(tmp_path, make_book):
+    book = make_book()
+    track = book.tracks[0]
+    payload = b"x" * 200_000
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=payload,
+            headers={"content-length": str(len(payload))},
+        )
+
+    events: list[tuple[int, int | None]] = []
+    destination = tmp_path / "track.audio"
+    with _client(handler) as client:
+        client.download_track(
+            track,
+            destination,
+            on_progress=lambda downloaded, total: events.append(
+                (downloaded, total)
+            ),
+        )
+
+    assert destination.read_bytes() == payload
+    assert events
+    assert all(total == len(payload) for _, total in events)
+    assert events[-1] == (len(payload), len(payload))
+
+
 def test_download_track_token_fallback_preserves_query_and_encodes_token(tmp_path):
     api_key = "key/with+special&chars"
     track = TrackInfo(

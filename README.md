@@ -176,13 +176,21 @@ docker compose logs -f lyrics-syncer
 2026-12-18T03:00:00+0000 INFO job=<uuid> item=<li> created force=False language=None
 2026-12-18T03:00:01+0000 INFO job=<uuid> item=<li> stage=parsing progress=n/a
 2026-12-18T03:00:02+0000 INFO job=<uuid> item=<li> transcribing tracks=204 duration=21h12m00s model=small language=ru
+2026-12-18T03:00:03+0000 INFO job=<uuid> item=<li> preparing track=1/204 duration=6m14s
+2026-12-18T03:00:17+0000 INFO job=<uuid> item=<li> downloading [##########..........] 50.0% bytes=8.4 MB total=16.8 MB track=1/204
+2026-12-18T03:00:32+0000 INFO job=<uuid> item=<li> downloaded track=1/204 bytes=16.8 MB
+2026-12-18T03:00:32+0000 INFO loading Whisper model model=small device=cuda compute_type=float16
+2026-12-18T03:00:35+0000 INFO Whisper model loaded model=small device=cuda
 2026-12-18T03:01:00+0000 INFO job=<uuid> item=<li> transcribing [#########...........] 44.0% progress=0.440 track=42/204
 2026-12-18T04:23:00+0000 INFO job=<uuid> item=<li> transcription_complete tracks=204 reused_tracks=0 elapsed=1h22m58s
 2026-12-18T04:23:01+0000 INFO job=<uuid> item=<li> done elapsed=1h23m00s words=235871
 ```
 
 Стадии `fetching`, `parsing`, `transcribing`, `aligning` и завершение логируются
-всегда. Прогресс обновляется не чаще чем раз в 10 секунд или при изменении на 5
+всегда. Перед каждым треком пишется `preparing track`, скачивание аудио сопровождается
+байтами и процентом (если ABS сообщает `Content-Length`), после скачивания — размер
+файла, а модель Whisper отдельно логирует `loading`/`loaded` с устройством и compute
+type. Прогресс обновляется не чаще чем раз в 10 секунд или при изменении на 5
 процентов; в строке есть ASCII-полоса, процент, значение `progress` и номер трека.
 Для пользователей ASR-чекпоинтов выводится число повторно использованных треков.
 При ошибке, отмене или `INTERRUPTED` пишется итоговая причина без текста книги,

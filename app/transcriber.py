@@ -41,7 +41,11 @@ def _compatible_compute_type(device: str, requested: str) -> str:
     return "float32"
 
 
-def resolve_whisper_runtime(settings) -> tuple[str, str]:
+def resolve_whisper_runtime(
+    settings,
+    *,
+    log: logging.Logger | None = None,
+) -> tuple[str, str]:
     """Resolve ``auto``/``cuda`` to a usable Whisper device and compute type.
 
     A GPU is optional: if it is not visible to the container, the service falls
@@ -49,6 +53,7 @@ def resolve_whisper_runtime(settings) -> tuple[str, str]:
     CPU compute type; GPU-specific float16 is mapped to a CPU-supported type.
     """
 
+    active_logger = log or logger
     requested_device = str(getattr(settings, "whisper_device", "cpu")).lower()
     requested_compute = str(
         getattr(settings, "whisper_compute_type", "int8")
@@ -65,21 +70,21 @@ def resolve_whisper_runtime(settings) -> tuple[str, str]:
             cuda_count = 0
         if cuda_count > 0:
             device = "cuda"
-            logger.info("Using NVIDIA CUDA for Whisper")
+            active_logger.info("Using NVIDIA CUDA for Whisper")
         else:
             if requested_device == "cuda":
-                logger.warning(
+                active_logger.warning(
                     "CUDA was requested but no NVIDIA GPU is available; "
                     "falling back to CPU"
                 )
             else:
-                logger.info(
+                active_logger.info(
                     "No NVIDIA GPU is available; using CPU for Whisper"
                 )
 
     compute_type = _compatible_compute_type(device, requested_compute)
     if compute_type != requested_compute:
-        logger.info(
+        active_logger.info(
             "Compute type %s is not supported on %s; using %s",
             requested_compute,
             device,
@@ -126,10 +131,12 @@ class WhisperTranscriber:
         *,
         model_factory: Callable[[], object] | None = None,
         fallback_decoder: Callable[[Path, Path], Path] | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         self.settings = settings
         self._model_factory = model_factory
         self._fallback_decoder = fallback_decoder
+        self.logger = logger or logging.getLogger(__name__)
         self._model = None
         self._model_lock = threading.Lock()
 
@@ -146,13 +153,26 @@ class WhisperTranscriber:
                     from faster_whisper import WhisperModel
 
                     device, compute_type = resolve_whisper_runtime(
-                        self.settings
+                        self.settings,
+                        log=self.logger,
+                    )
+                    self.logger.info(
+                        "loading Whisper model model=%s device=%s "
+                        "compute_type=%s",
+                        self.settings.whisper_model,
+                        device,
+                        compute_type,
                     )
                     self._model = WhisperModel(
                         self.settings.whisper_model,
                         device=device,
                         compute_type=compute_type,
                         download_root=self.settings.whisper_model_dir,
+                    )
+                    self.logger.info(
+                        "Whisper model loaded model=%s device=%s",
+                        self.settings.whisper_model,
+                        device,
                     )
             except Exception as exc:
                 raise AppError(

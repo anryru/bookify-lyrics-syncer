@@ -13,6 +13,7 @@ from app.epub_parser import extract_epub_words
 from app.logging_config import get_logger
 from app.progress import (
     ProgressThrottle,
+    format_bytes,
     format_duration,
     format_progress_bar,
 )
@@ -200,8 +201,66 @@ class Pipeline:
 
                 if transcription is None:
                     audio_path = temporary_dir / f"track-{position}.audio"
-                    self.abs_client.download_track(track, audio_path)
+                    self.logger.info(
+                        "job=%s item=%s preparing track=%d/%d duration=%s",
+                        handle.job_id,
+                        book.library_item_id,
+                        position + 1,
+                        track_count,
+                        format_duration(max(track.duration, 0.0)),
+                    )
+                    download_throttle = ProgressThrottle()
+
+                    def on_download_progress(
+                        downloaded,
+                        total,
+                        _position=position,
+                    ) -> None:
+                        fraction = (
+                            min(max(downloaded / total, 0.0), 1.0)
+                            if total
+                            else 0.0
+                        )
+                        if not download_throttle.allow(fraction):
+                            return
+                        if total:
+                            self.logger.info(
+                                "job=%s item=%s downloading %s %5.1f%% "
+                                "bytes=%s total=%s track=%d/%d",
+                                handle.job_id,
+                                book.library_item_id,
+                                format_progress_bar(fraction),
+                                fraction * 100.0,
+                                format_bytes(downloaded),
+                                format_bytes(total),
+                                _position + 1,
+                                track_count,
+                            )
+                        else:
+                            self.logger.info(
+                                "job=%s item=%s downloading bytes=%s "
+                                "track=%d/%d",
+                                handle.job_id,
+                                book.library_item_id,
+                                format_bytes(downloaded),
+                                _position + 1,
+                                track_count,
+                            )
+
+                    self.abs_client.download_track(
+                        track,
+                        audio_path,
+                        on_progress=on_download_progress,
+                    )
                     self._check_cancel(handle)
+                    self.logger.info(
+                        "job=%s item=%s downloaded track=%d/%d bytes=%s",
+                        handle.job_id,
+                        book.library_item_id,
+                        position + 1,
+                        track_count,
+                        format_bytes(audio_path.stat().st_size),
+                    )
 
                     def on_progress(
                         fraction,

@@ -13,6 +13,7 @@ from app.logging_config import (
 from app.pipeline import Pipeline
 from app.progress import (
     ProgressThrottle,
+    format_bytes,
     format_duration,
     format_progress_bar,
 )
@@ -53,6 +54,10 @@ def test_progress_bar_and_duration_formatting():
     assert format_duration(3725) == "1h02m05s"
     assert format_duration(65) == "1m05s"
     assert format_duration(5) == "5s"
+    assert format_bytes(0) == "0 B"
+    assert format_bytes(999) == "999 B"
+    assert format_bytes(1000) == "1.0 KB"
+    assert format_bytes(695_375_322) == "695.4 MB"
 
 
 def test_progress_throttle_limits_log_frequency_and_accepts_force():
@@ -185,6 +190,9 @@ def test_pipeline_logs_periodic_progress_bar(
     assert "job=job-progress" in text
     assert "item=li_test" in text
     assert "transcribing tracks=1" in text
+    assert "preparing track=1/1" in text
+    assert "downloading [" in text
+    assert "downloaded track=1/1" in text
     assert "transcribing [" in text
     assert "track=1/1" in text
     assert "transcription_complete tracks=1 reused_tracks=0" in text

@@ -16,6 +16,18 @@ def format_progress_bar(fraction: float, width: int = 20) -> str:
     return "[" + "#" * filled + "." * (width - filled) + "]"
 
 
+def format_bytes(value: int | float) -> str:
+    size = max(float(value), 0.0)
+    units = ("B", "KB", "MB", "GB", "TB")
+    for unit in units:
+        if size < 1000.0 or unit == units[-1]:
+            if unit == "B":
+                return f"{int(size)} {unit}"
+            return f"{size:.1f} {unit}"
+        size /= 1000.0
+    return f"{size:.1f} TB"
+
+
 def format_duration(seconds: float) -> str:
     total = max(int(round(float(seconds))), 0)
     hours, remainder = divmod(total, 3600)

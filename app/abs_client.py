@@ -6,7 +6,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
@@ -444,7 +444,13 @@ class AbsClient:
         )
         return destination
 
-    def download_track(self, track: TrackInfo, destination: Path) -> Path:
+    def download_track(
+        self,
+        track: TrackInfo,
+        destination: Path,
+        *,
+        on_progress: Callable[[int, int | None], None] | None = None,
+    ) -> Path:
         if track.content_url.lower().startswith(("http://", "https://")):
             url = track.content_url
         else:
@@ -454,6 +460,7 @@ class AbsClient:
             Path(destination),
             max_bytes=self.max_track_bytes,
             token_fallback=True,
+            on_progress=on_progress,
         )
         return Path(destination)
 
@@ -464,6 +471,7 @@ class AbsClient:
         *,
         max_bytes: int,
         token_fallback: bool,
+        on_progress: Callable[[int, int | None], None] | None = None,
     ) -> None:
         same_origin = self._same_origin(url)
         if not same_origin:
@@ -472,6 +480,7 @@ class AbsClient:
                 destination,
                 max_bytes=max_bytes,
                 headers={},
+                on_progress=on_progress,
             )
             if status is None:
                 return
@@ -485,6 +494,7 @@ class AbsClient:
             destination,
             max_bytes=max_bytes,
             headers=self._auth_headers(url),
+            on_progress=on_progress,
         )
         if status is None:
             return
@@ -496,6 +506,7 @@ class AbsClient:
                     destination,
                     max_bytes=max_bytes,
                     headers={},
+                    on_progress=on_progress,
                 )
                 if second is None:
                     return
@@ -521,6 +532,7 @@ class AbsClient:
         *,
         max_bytes: int,
         headers: dict[str, str],
+        on_progress: Callable[[int, int | None], None] | None = None,
     ) -> int | None:
         last_error: Exception | None = None
         for attempt in range(self.max_attempts):
@@ -538,16 +550,18 @@ class AbsClient:
                     if not (200 <= status < 300):
                         return status
 
+                    total_bytes: int | None = None
                     content_length = response.headers.get("content-length")
                     if content_length is not None:
                         try:
-                            if int(content_length) > max_bytes:
+                            total_bytes = int(content_length)
+                            if total_bytes > max_bytes:
                                 raise AppError(
                                     code="DOWNLOAD_FAILED",
                                     message="Downloaded file exceeds size limit",
                                 )
                         except ValueError:
-                            pass
+                            total_bytes = None
 
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     fd, temporary_name = tempfile.mkstemp(
@@ -567,6 +581,8 @@ class AbsClient:
                                         message="Downloaded file exceeds size limit",
                                     )
                                 handle.write(chunk)
+                                if on_progress is not None:
+                                    on_progress(total, total_bytes)
                         os.replace(temporary_path, destination)
                     finally:
                         temporary_path.unlink(missing_ok=True)

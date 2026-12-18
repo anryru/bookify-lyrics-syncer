@@ -83,7 +83,10 @@ def create_app(
             settings.data_dir,
             model=settings.whisper_model,
         )
-        transcriber = WhisperTranscriber(settings)
+        transcriber = WhisperTranscriber(
+            settings,
+            logger=get_logger("transcriber"),
+        )
         pipeline = Pipeline(settings, abs_client, transcriber, cache=cache)
         runner = pipeline.run
 

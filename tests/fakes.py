@@ -40,11 +40,14 @@ class FakeAbsClient:
         destination.write_bytes(self.epub_bytes)
         return destination
 
-    def download_track(self, track, destination):
+    def download_track(self, track, destination, *, on_progress=None):
         self.track_calls.append(track.index)
         if self.track_error is not None:
             raise self.track_error
-        destination.write_bytes(f"audio-{track.index}".encode())
+        payload = f"audio-{track.index}".encode()
+        destination.write_bytes(payload)
+        if on_progress is not None:
+            on_progress(len(payload), len(payload))
         return destination
 
 
