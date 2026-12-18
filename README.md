@@ -1,290 +1,342 @@
-# bookify-lyrics-syncer
+# Bookify Lyrics Syncer
 
-Отдельный HTTP-сервис для Bookify: получает книгу из Audiobookshelf, извлекает текст
-из EPUB, транскрибирует аудио и возвращает JSON с пословными таймингами в абсолютном
-времени книги.
+Сервис для Bookify, который готовит синхронизированные субтитры для аудиокниг из
+Audiobookshelf. Он берёт текст из EPUB, распознаёт речь в аудио и возвращает Bookify
+пословные тайминги, привязанные к началу книги.
 
-Сервис только читает Audiobookshelf: он не вызывает `/play`, не создаёт сессии и не
-изменяет прогресс, закладки или метаданные книги. Bookify общается с ним по HTTP/JSON
-с версией `/v1`; UI и интеграция в Bookify находятся в отдельном репозитории.
+Сервис работает в Docker и не имеет собственного веб-интерфейса: запустите его один
+раз, подключите к Bookify и дальше пользуйтесь генерацией из Bookify. Audiobookshelf
+используется только для чтения: сервис не меняет прогресс, закладки, метаданные или
+состояние прослушивания.
 
-Для передачи сервиса в проект Bookify и проверки совместимости см.
-[INTEGRATION.md](INTEGRATION.md).
+## Требования
+
+- Docker Desktop для Windows/macOS или Docker Engine с Compose для Linux.
+- Audiobookshelf с книгой, у которой есть **незащищённый EPUB** и аудио.
+- Bookify, настроенный на этот сервис.
+- Для GPU-режима — видеокарта NVIDIA и подходящий драйвер.
+
+Для работы нужны два каталога: код рядом с `docker-compose.yml` и локальная папка
+`data`, куда сервис складывает модели, результаты и чекпоинты. Отдельная база данных
+и Redis не нужны.
 
 ## Быстрый старт
 
-Требуются Docker и доступ к Audiobookshelf с EPUB и аудио.
+### 1. Подготовьте проект
+
+Скачайте/склонируйте репозиторий и откройте терминал в его папке:
+
+```bash
+git clone https://github.com/anryru/bookify-lyrics-syncer.git
+cd bookify-lyrics-syncer
+```
+
+### 2. Создайте `.env`
+
+Windows:
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+Linux/macOS:
 
 ```bash
 cp .env.example .env
+nano .env
 ```
 
-Заполните `.env`. Ключ синкера можно сгенерировать так:
+Заполните три обязательных параметра:
 
-```bash
-openssl rand -hex 32
+```env
+ABS_URL=http://host.docker.internal:13378
+ABS_API_KEY=<ключ Audiobookshelf для чтения>
+BOOKIFY_SYNCER_API_KEY=<длинный случайный ключ для Bookify>
 ```
 
-Обязательные параметры: `ABS_URL`, `ABS_API_KEY` (отдельный ключ Audiobookshelf с
-доступом на чтение) и `BOOKIFY_SYNCER_API_KEY` (ключ, который вводится в Bookify).
-Запуск:
+Остальные параметры можно оставить по умолчанию.
+
+- `ABS_URL` — адрес Audiobookshelf. Если Audiobookshelf установлен на этом же
+  компьютере с Docker Desktop, используйте `http://host.docker.internal:13378`.
+  Для Audiobookshelf на другом устройстве укажите его LAN-адрес. Адрес `localhost`
+  здесь не подходит: внутри контейнера это будет сам сервис.
+- `ABS_API_KEY` — отдельный ключ Audiobookshelf с правом чтения. Не используйте
+  административный ключ и не передавайте этот ключ в Bookify.
+- `BOOKIFY_SYNCER_API_KEY` — ключ, который вы потом введёте в Bookify. Это не ключ
+  Audiobookshelf. Его можно сгенерировать, например, командой
+  `openssl rand -hex 32` или любым криптостойким генератором.
+
+`.env` не должен попадать в git и не должен публиковаться в интернете.
+
+### 3. Запустите сервис
+
+Без NVIDIA GPU (обычный CPU-режим):
 
 ```bash
 docker compose up -d --build
-docker compose logs -f lyrics-syncer
-curl -s http://127.0.0.1:8787/health
 ```
 
-Ожидаемый ответ healthcheck:
-
-```json
-{"status":"ok","version":"0.1.0"}
-```
-
-## Переменные окружения
-
-| Переменная | По умолчанию | Назначение |
-|---|---|---|
-| `ABS_URL` | — (обязательна) | URL Audiobookshelf, видимый из контейнера |
-| `ABS_API_KEY` | — (обязательна) | Ключ Audiobookshelf на чтение |
-| `BOOKIFY_SYNCER_API_KEY` | — (обязательна) | Ключ доступа к API синкера |
-| `WHISPER_MODEL` | `small` | Модель faster-whisper |
-| `WHISPER_DEVICE` | `cpu` | `cpu`, `cuda` или `auto` (GPU при наличии, иначе CPU) |
-| `WHISPER_COMPUTE_TYPE` | `int8` | Тип вычислений CTranslate2 |
-| `WHISPER_MODEL_DIR` | `/data/models` | Каталог кэша моделей |
-| `WHISPER_LANGUAGE` | пусто | Язык по умолчанию; пусто — автоопределение |
-| `DATA_DIR` | `/data` | Временные файлы, задачи, результаты, кэш |
-| `PORT` | `8787` | Порт HTTP API внутри контейнера |
-| `MAX_CONCURRENT_JOBS` | `1` | Число одновременно обрабатываемых задач |
-| `ASR_CHUNK_SECONDS` | `900` | Размер куска длинного аудиотрека для ASR (60–3600 секунд) |
-
-`ABS_URL` должен быть доступен **из контейнера**. Не используйте `localhost`: внутри
-Docker это адрес самого синкера. Для Audiobookshelf на хосте Docker Desktop обычно
-подходит `http://host.docker.internal:13378`. В Linux Compose добавьте сервису:
-
-```yaml
-extra_hosts:
-  - "host.docker.internal:host-gateway"
-```
-
-Либо укажите LAN-адрес или имя сервиса Audiobookshelf в общей Docker-сети.
-`ABS_API_KEY` и ключ синкера — разные ключи; ключ Audiobookshelf не передаётся из
-Bookify.
-
-## Том данных и права
-
-В compose подключён bind-mount `./data:/data`. Это **volume** с моделями, временными
-файлами, состоянием задач, результатами, кэшем и ASR-чекпоинтами; он должен переживать
-перезапуск контейнера (том `/data`). Контейнер работает не от root, пользователем `appuser`
-(UID 1000). На Linux при использовании bind-mount выдайте UID 1000 права на каталог:
-
-```bash
-mkdir -p data && sudo chown -R 1000:1000 data
-```
-
-На Windows Docker Desktop обычно сам управляет правами bind-mount. Альтернатива —
-named volume.
-
-### Чекпоинты транскрибации
-
-После каждого успешно обработанного трека ASR-слова сохраняются в `/data/asr`. Это
-защищает многочасовые книги от потери результата, если сбой произошёл на финальном
-выравнивании, при сборке результата или при перезапуске контейнера. При новом запросе
-с `force: false` уже расшифрованные треки переиспользуются, остальные дозаписываются.
-Ключ чекпоинта зависит от аудиотреков, языка, модели и настроек вычислений, но не от
-глав EPUB: изменение глав не требует повторной транскрибации. `force: true` очищает
-чекпоинты этого запуска и выполняет транскрибацию заново.
-
-Если книга пришла одним длинным аудиофайлом (например, 12 часов), он режется на
-куски по `ASR_CHUNK_SECONDS` перед передачей в faster-whisper. Это нужно потому, что
-faster-whisper декодирует весь переданный файл в память до первого сегмента;
-целиком 12-часовой файл занимает гигабайты и не даёт прогресса. Куски
-транскрибируются последовательно, после каждого сохраняется чекпоинт, а при
-повторном запуске готовые куски переиспользуются.
-
-`track=N/M` в логах — это количество **аудиотреков**, а не глав EPUB. Главы книги
-применяются на финальном `aligning`; в логах отдельно выводится `chapters=...`.
-
-## Модели Whisper и офлайн-режим
-
-Модель загружается лениво при первой задаче; `health` доступен до загрузки модели.
-Первый запуск требует сеть до источника модели и места на томе. `WHISPER_MODEL_DIR`
-передаётся в `WhisperModel(..., download_root=...)`, поэтому модель сохраняется в
-томе и не скачивается повторно.
-
-Для офлайн-окружения заранее положите модель в каталог `WHISPER_MODEL_DIR` (например,
-скопируйте кэш нужной модели в `/data/models`) и задайте `WHISPER_MODEL` равным
-локальному имени модели. Подробности — в документации faster-whisper.
-
-## API
-
-Все `/v1/*` требуют `Authorization: Bearer <BOOKIFY_SYNCER_API_KEY>`. `/health`
-доступен без авторизации. Ответы — UTF-8 JSON; ошибки имеют форму:
-
-```json
-{"error":{"code":"INVALID_REQUEST","message":"Invalid request"}}
-```
-
-### `POST /v1/jobs`
-
-Создаёт задачу или возвращает активную задачу той же книги:
-
-```bash
-curl -s -X POST http://127.0.0.1:8787/v1/jobs \
-  -H "Authorization: Bearer $BOOKIFY_SYNCER_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"libraryItemId":"li_abc123","force":false,"language":"ru"}'
-```
-
-Ответ `202`: `jobId`, `libraryItemId`, `status`, `deduplicated`. Новый запрос получает
-`queued`; при наличии активной задачи возвращается она же с `deduplicated: true`.
-Повторный запрос по книге не создаёт вторую параллельную задачу. `force: true`
-игнорирует готовый кэш результата и ASR-чекпоинты этого запуска (транскрибация
-идёт заново), но не дублирует активную задачу. `force: false` использует готовый
-кэш, а при его отсутствии может продолжить транскрибацию с сохранённых треков.
-
-### `GET /v1/jobs/{jobId}`
-
-Возвращает `status`, `progress` (`0..1` или `null`), `error` (`null` или
-`{"code","message"}`), `createdAt`, `updatedAt`. Статусы: `queued`, `fetching`,
-`parsing`, `transcribing`, `aligning`, `done`, `failed`, `cancelled`.
-
-### `GET /v1/jobs/{jobId}/result`
-
-После `done` отдаёт JSON `booklyrics` с `Content-Type: application/json; charset=utf-8`:
-
-```bash
-curl -s http://127.0.0.1:8787/v1/jobs/$JOB_ID/result \
-  -H "Authorization: Bearer $BOOKIFY_SYNCER_API_KEY" > booklyrics.json
-```
-
-До завершения — `409 RESULT_NOT_READY`. Результат хранится локально и не зависит от
-доступности Audiobookshelf в момент скачивания. Тайминги абсолютные (от начала книги),
-`w` берутся из EPUB, ASR нужен только для временных меток.
-
-### `DELETE /v1/jobs/{jobId}`
-
-Запрашивает отмену (`204`). Отмена кооперативная: worker проверяет её между треками
-и сегментами. Завершённая задача остаётся без изменений. Неизвестный `jobId` — `404`.
-
-Основные коды ошибок: `UNAUTHORIZED`, `JOB_NOT_FOUND`, `RESULT_NOT_READY`,
-`INVALID_REQUEST`; в задаче также возможны `ITEM_NOT_FOUND`, `ABS_UNAUTHORIZED`,
-`ABS_UNAVAILABLE`, `NO_EPUB`, `EPUB_PARSE_FAILED`, `NO_AUDIO`, `DOWNLOAD_FAILED`,
-`TRANSCRIPTION_FAILED`, `ALIGNMENT_FAILED`, `CANCELLED`, `INTERRUPTED`,
-`INTERNAL_ERROR`.
-
-## Логи и прогресс
-
-Сервис пишет жизненный цикл задач и прогресс в stdout, поэтому его видно через:
-
-```bash
-docker compose logs -f lyrics-syncer
-```
-
-Пример строк:
-
-```text
-2026-12-18T03:00:00+0000 INFO job=<uuid> item=<li> created force=False language=None
-2026-12-18T03:00:01+0000 INFO job=<uuid> item=<li> stage=parsing progress=n/a
-2026-12-18T03:00:02+0000 INFO job=<uuid> item=<li> transcribing tracks=1 chapters=120 duration=12h06m50s model=small language=ru
-2026-12-18T03:00:03+0000 INFO job=<uuid> item=<li> preparing track=1/1 duration=12h06m50s
-2026-12-18T03:00:17+0000 INFO job=<uuid> item=<li> downloading [##########..........] 50.0% bytes=347.7 MB total=695.4 MB track=1/1
-2026-12-18T03:00:32+0000 INFO job=<uuid> item=<li> downloaded track=1/1 bytes=695.4 MB
-2026-12-18T03:00:33+0000 INFO job=<uuid> item=<li> preparing chunk=1/49 track=1/1 start=0s duration=15m00s
-2026-12-18T03:00:34+0000 INFO loading Whisper model model=small device=cuda compute_type=float16
-2026-12-18T03:00:38+0000 INFO Whisper model loaded model=small device=cuda
-2026-12-18T03:01:00+0000 INFO job=<uuid> item=<li> transcribing [#########...........] 44.0% progress=0.440 track=1/1 chunk=1/49
-2026-12-18T04:23:00+0000 INFO job=<uuid> item=<li> transcription_complete tracks=1 reused_tracks=0 reused_chunks=0 elapsed=1h22m58s
-2026-12-18T04:23:01+0000 INFO job=<uuid> item=<li> done elapsed=1h23m00s words=235871
-```
-
-Стадии `fetching`, `parsing`, `transcribing`, `aligning` и завершение логируются
-всегда. Перед каждым треком пишется `preparing track`, скачивание аудио сопровождается
-байтами и процентом (если ABS сообщает `Content-Length`), после скачивания — размер
-файла, а модель Whisper отдельно логирует `loading`/`loaded` с устройством и compute
-type. Прогресс обновляется не чаще чем раз в 10 секунд или при изменении на 5
-процентов; в строке есть ASCII-полоса, процент, значение `progress` и номер трека.
-Для ASR-чекпоинтов выводится число повторно использованных треков и кусков. Длинные
-треки режутся на куски по `ASR_CHUNK_SECONDS`, и прогресс идёт по `chunk=N/M`, а не
-только по `track=1/1`.
-При ошибке, отмене или `INTERRUPTED` пишется итоговая причина без текста книги,
-аудио и секретов. Формат API и результата не меняется. Во время polling-запросов
-статуса дополнительных строк прогресса нет.
-
-## Проверка
-
-```bash
-pip install -r requirements-dev.txt
-pytest -q -m "not integration"
-pytest -q
-```
-
-`tests/test_integration.py` помечен `integration` и требует запущенный синкер,
-реальный Audiobookshelf и короткую книгу с EPUB и аудио:
-
-```powershell
-$env:SYNCER_URL = "http://127.0.0.1:8787"
-$env:BOOKIFY_SYNCER_API_KEY = "<syncer-key>"
-$env:TEST_LIBRARY_ITEM_ID = "<abs-library-item-id>"
-pytest -q tests/test_integration.py -m integration
-```
-
-Медленная проверка масштабирования выравнивания запускается отдельно:
-`RUN_PERF_TESTS=1 pytest -q tests/test_aligner_performance.py`.
-
-## GPU
-
-По умолчанию используется CPU/`int8`: `docker compose up -d --build`. Этот режим не
-требует NVIDIA и подходит для любых ПК, где работает Docker.
-
-Для NVIDIA GPU есть отдельный compose-override [docker-compose.gpu.yml](docker-compose.gpu.yml):
+С NVIDIA GPU:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
 ```
 
-Он:
+Используйте один из двух вариантов, а не оба одновременно. Первый запуск может
+занять несколько минут: скачивается модель Whisper, а для GPU — CUDA-библиотеки.
 
-- собирает GPU-вариант образа (`lyrics-bookify-lyrics-syncer:gpu`) с cuBLAS/cuDNN;
-- пробрасывает GPU в контейнер (`gpus: all`);
-- выставляет `WHISPER_DEVICE=auto` и `WHISPER_COMPUTE_TYPE=float16`.
+Первый запуск CPU-команды создаёт образ. GPU-команда создаёт отдельный образ с
+поддержкой CUDA; при наличии NVIDIA GPU она предпочтительнее.
 
-В режиме `auto` сервис проверяет доступность CUDA. Если GPU виден контейнеру —
-используется CUDA; если нет — автоматически выполняется откат на CPU, а
-GPU-специфичный `float16` заменяется на поддерживаемый CPU-тип. Явный
-`WHISPER_DEVICE=cuda` без доступного GPU также откатывается на CPU с предупреждением
-в логе. Вернуться на CPU-контейнер: `docker compose up -d --build` без второго файла.
+### 4. Проверьте, что сервис жив
 
-Требования для NVIDIA-режима:
+Откройте в браузере:
 
-- видеокарта NVIDIA с драйвером, поддерживающим CUDA 12.3 (драйвер 545+);
-- Docker Desktop с WSL2 GPU support на Windows или NVIDIA Container Toolkit на Linux;
-- достаточно VRAM под выбранную модель: `small` обычно помещается в 4 ГБ, `medium` и
-  `large-v3` могут не поместиться;
-- архитектура образа — Linux amd64. На macOS/Apple Silicon CUDA недоступен, остаётся
-  CPU-режим.
+```text
+http://127.0.0.1:8787/health
+```
 
-GPU-образ тяжелее CPU-образа, поэтому он собирается только при использовании
-override-файла. Пересоздание контейнера прервёт активную задачу; на время обработки
-лучше не переключать режим.
+Ожидаемый ответ:
 
-## Ограничения первой версии
+```json
+{"status":"ok","version":"0.1.0"}
+```
 
-- Только Audiobookshelf в режиме чтения; загрузка файлов из Bookify и upload-режим не
+Веб-интерфейса нет — это нормально. Всё управление идёт через Bookify.
+
+### 5. Подключите Bookify
+
+В настройках Bookify укажите адрес синкера `http://127.0.0.1:8787` и ключ
+`BOOKIFY_SYNCER_API_KEY` из `.env`. После этого запускайте генерацию lyrics из
+Bookify.
+
+Если Bookify установлен на другом устройстве, `127.0.0.1` будет означать само это
+устройство. Порт сервиса по умолчанию опубликован только на локальном интерфейсе
+хоста; для доступа по сети потребуется безопасная схема (TLS reverse proxy или
+доверенная частная сеть). Не открывайте порт напрямую в интернет.
+
+Bookify не передаёт в сервис свой ключ Audiobookshelf: синкер использует собственный
+`ABS_API_KEY`. Bookify и синкер должны видеть один и тот же Audiobookshelf.
+
+## Как это работает
+
+1. Bookify создаёт задачу для книги по её `libraryItemId` и ждёт результат.
+2. Сервис находит книгу в Audiobookshelf, скачивает EPUB и аудио.
+3. Текст EPUB разбивается на слова; аудио распознаётся локальной моделью Whisper.
+4. Слова EPUB сопоставляются с временными метками ASR, после чего получившиеся главы
+   возвращаются Bookify как JSON с абсолютными временами от начала книги.
+5. Bookify сохраняет результат и использует тайминги для подсветки слов.
+
+Сервис не загружает файлы в Audiobookshelf и не создаёт там сессии прослушивания.
+Аудио и модели обрабатываются на вашем компьютере; нужен только доступ к
+Audiobookshelf. Исходный аудиофайл и EPUB скачиваются во временный каталог и после
+завершения задачи удаляются.
+
+## Настройки `.env`
+
+Обязательные параметры описаны выше. Остальные нужны для тонкой настройки:
+
+| Параметр | По умолчанию | Назначение |
+|---|---|---|
+| `WHISPER_MODEL` | `small` | Модель распознавания: `tiny`, `base`, `small`, `medium`, `large-v3` |
+| `WHISPER_LANGUAGE` | пусто | Язык по умолчанию; пусто — автоопределение |
+| `WHISPER_DEVICE` | `cpu` | `cpu`, `cuda` или `auto`; GPU-команда сама выставляет `auto` |
+| `WHISPER_COMPUTE_TYPE` | `int8` | Тип вычислений; GPU-команда выставляет `float16` |
+| `MAX_CONCURRENT_JOBS` | `1` | Сколько книг обрабатывать одновременно |
+| `ASR_CHUNK_SECONDS` | `900` | Размер куска длинного аудио для распознавания |
+| `PORT` | `8787` | Локальный HTTP-порт |
+| `DATA_DIR` | `/data` | Каталог данных внутри контейнера |
+
+Обычному пользователю достаточно `WHISPER_MODEL`, `WHISPER_LANGUAGE` и выбора
+CPU/GPU. Остальные параметры можно оставить по умолчанию.
+
+Модель загружается при первой задаче, а не при старте контейнера. Первый запуск
+требует интернет для скачивания модели. `WHISPER_MODEL_DIR` по умолчанию указывает на
+`/data/models`, поэтому модель сохраняется в `data` и при следующих запусках не
+скачивается заново.
+
+Более мощная модель (`medium`, `large-v3`) обычно точнее, но требует больше GPU/CPU и
+памяти. Для 4 ГБ VRAM используйте `small`; для CPU-режима `small` может быть заметно
+медленным. После смены модели старые ASR-чекпоинты не переиспользуются: книга будет
+распознана заново.
+
+Если нужен полностью офлайн-режим, один раз запустите распознавание с интернетом,
+чтобы модель попала в `data/models`, либо заранее положите кэш модели в этот каталог и
+задайте `WHISPER_MODEL` равным её локальному имени. При изменении `.env` простого
+`docker restart` недостаточно — контейнер нужно пересоздать командой из раздела
+«Обновление».
+
+## Процесс и логи
+
+Прогресс виден в логах контейнера:
+
+```bash
+docker logs -f bookify-lyrics-syncer
+```
+
+Во время книги в логах видны стадии `fetching`, `parsing`, `transcribing`,
+`aligning`, скачивание аудио, загрузка модели и процент распознавания. Пример:
+
+```text
+job=<id> item=<id> created force=False language=None
+job=<id> item=<id> stage=parsing progress=n/a
+job=<id> item=<id> transcribing tracks=1 chapters=120 duration=12h06m50s model=small language=ru
+job=<id> item=<id> preparing track=1/1 duration=12h06m50s
+job=<id> item=<id> downloading [##########..........] 50.0% bytes=347.7 MB total=695.4 MB track=1/1
+job=<id> item=<id> downloaded track=1/1 bytes=695.4 MB
+job=<id> item=<id> preparing chunk=1/49 track=1/1 start=0s duration=15m00s
+loading Whisper model model=small device=cuda compute_type=float16
+Whisper model loaded model=small device=cuda
+job=<id> item=<id> transcribing [#########...........] 44.0% progress=0.440 track=1/1 chunk=1/49
+job=<id> item=<id> done elapsed=... words=...
+```
+
+`track=1/1` означает количество **аудиотреков**, а не глав EPUB. Если у книги один
+12-часовой аудиофайл и 120 глав в EPUB, в логах будет `tracks=1 chapters=120`.
+Главы применяются на этапе `aligning`; сервис сначала распознаёт весь аудиотрек.
+
+Длинный аудиотрек автоматически режется на куски по `ASR_CHUNK_SECONDS` (по умолчанию
+15 минут). После каждого куска сохраняется ASR-чекпоинт. Это защищает многочасовую
+книгу от потери работы: если контейнер перезапустить или задача прервётся, при
+следующем запуске готовые куски будут переиспользованы. Принудительная перегенерация
+(если она есть в Bookify) запускает распознавание заново.
+
+Если контейнер перезапустили во время активной задачи, она получает статус
+`INTERRUPTED`. Запустите книгу в Bookify ещё раз; полностью завершённые треки и куски
+не придётся обрабатывать заново. Незавершённый кусок будет распознан с начала.
+
+## GPU-режим
+
+GPU не обязателен: сервис полностью работает на CPU. GPU-режим ускоряет распознавание
+и включается отдельной командой:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+```
+
+Что нужно для NVIDIA:
+
+- видеокарта NVIDIA и драйвер, поддерживающий CUDA 12.3 (обычно драйвер 545 или
+  новее);
+- Docker Desktop с поддержкой WSL2 GPU на Windows или NVIDIA Container Toolkit на
+  Linux;
+- достаточно VRAM под выбранную модель: `small` обычно помещается в 4 ГБ, `medium`
+  и `large-v3` могут не поместиться.
+
+GPU-команда собирает вариант `lyrics-bookify-lyrics-syncer:gpu` с cuBLAS/cuDNN,
+пробрасывает GPU в контейнер и выставляет `WHISPER_DEVICE=auto` и
+`WHISPER_COMPUTE_TYPE=float16`. В режиме `auto` сервис сам проверяет, виден ли GPU;
+если нет, он откатывается на CPU. Явный `WHISPER_DEVICE=cuda` без доступного GPU
+также приводит к откату на CPU с предупреждением в логе.
+
+Если в логах нет строки `Using NVIDIA CUDA for Whisper`, проверьте драйвер и
+пересоздание контейнера GPU-командой. После GPU-запуска можно вернуться на CPU:
+
+```bash
+docker compose up -d --build
+```
+
+На macOS/Apple Silicon CUDA недоступен; используйте CPU-режим. GPU-образ тяжелее
+CPU-образа, поэтому собирается только при использовании `docker-compose.gpu.yml`.
+
+## Данные и обслуживание
+
+В `docker-compose.yml` каталог `./data` подключён как том `/data`. В нём хранятся:
+
+- модели Whisper;
+- задачи и их состояние;
+- результаты;
+- кэш;
+- ASR-чекпоинты.
+
+Этот каталог должен переживать перезапуск контейнера. Не удаляйте его, если не хотите
+сбросить модель, кэш и историю задач. Для резервной копии достаточно сохранить
+`data/`. Для полного сброса остановите контейнер, удалите `data/` и запустите сервис
+заново: модель скачается снова.
+
+На Linux контейнер работает от пользователя с UID 1000. Если используете bind-mount
+`./data`, выдайте права:
+
+```bash
+mkdir -p data
+sudo chown -R 1000:1000 data
+```
+
+На Windows Docker Desktop обычно управляет правами сам. Следите за свободным местом
+на диске: модели, аудио и промежуточные файлы занимают место, особенно у длинных книг.
+
+Остановить сервис:
+
+```bash
+docker compose down
+```
+
+Для GPU-варианта добавьте оба файла compose. Данные в `data/` при остановке не
+удаляются.
+
+## Обновление
+
+```bash
+git pull
+docker compose up -d --build
+```
+
+Для GPU-варианта:
+
+```bash
+git pull
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+```
+
+Обновление также пересоздаёт контейнер. После изменения `.env` нужна та же команда:
+`docker restart` не перечитывает `env_file`.
+
+## Диагностика
+
+- **Контейнер не запускается или unhealthy.** Выполните
+  `docker ps -a --filter name=bookify-lyrics-syncer` и
+  `docker logs bookify-lyrics-syncer`. Проверьте, что заполнены все обязательные
+  параметры `.env`, а `ABS_URL` доступен из контейнера.
+- **`401 UNAUTHORIZED`.** Ключ в Bookify не совпадает с `BOOKIFY_SYNCER_API_KEY` из
+  `.env`.
+- **`NO_EPUB`.** У книги нет EPUB или формат/защита не поддерживаются. Сервис не
+  работает с PDF, MOBI, AZW3, TXT, CBZ и DRM-EPUB.
+- **`NO_AUDIO`.** В книге нет аудиотреков.
+- **`ABS_UNAUTHORIZED`.** Неверный `ABS_API_KEY` или у ключа нет доступа к книге.
+- **`ABS_UNAVAILABLE` / `ITEM_NOT_FOUND`.** Проверьте `ABS_URL`, доступность
+  Audiobookshelf и правильность `libraryItemId`.
+- **GPU не используется.** Смотрите строки `Using NVIDIA CUDA for Whisper` и
+  `Whisper model loaded` в логах; проверьте, что контейнер создан GPU-командой.
+- **Книга прервалась после перезапуска контейнера.** Задача стала `INTERRUPTED`.
+  Запустите её заново без принудительной очистки: готовые треки и куски будут
+  использованы.
+- **Не хватает места на диске.** После аварийно прерванных задач в `data/tmp` могут
+  остаться временные аудиофайлы. Их можно удалить при остановленном сервисе, если
+  соответствующие задачи уже не выполняются.
+
+## Ограничения
+
+- Только Audiobookshelf в режиме чтения: загрузка файлов из Bookify и upload-режим не
   поддерживаются.
-- Только незащищённый EPUB; PDF, MOBI, AZW3, TXT, CBZ и DRM-EPUB не поддерживаются.
-- Только текст, из которого можно извлечь слова; языки без пробелов поддерживаются по
-  возможности.
-- Один экземпляр сервиса, in-process очередь; внешняя БД/Redis и несколько
-  Uvicorn-процессов не используются.
-- Нет WebSocket/SSE: прогресс передаётся polling-запросами.
-- Нет веб-UI, ролей и OAuth; наружу должен смотреть локальный порт или TLS reverse
-  proxy.
-- Диаризация, перевод, озвучка и синхронизация с читалкой по CFI не входят в задачу.
-  GPU-режим опционален; обязательной GPU-поддержки нет.
+- Только незащищённый EPUB. PDF, MOBI, AZW3, TXT, CBZ и DRM-EPUB не поддерживаются.
+- Нет встроенного веб-интерфейса, ролей и OAuth; управление идёт через Bookify.
+- Один экземпляр сервиса и одна встроенная очередь задач; внешняя БД/Redis не
+  используется.
+- Прогресс передаётся Bookify опросом статуса; WebSocket/SSE не используется.
+- Нет диаризации, перевода, озвучки и синхронизации с читалкой по CFI.
+- Порт по умолчанию доступен только на localhost. Для внешнего доступа нужен TLS
+  reverse proxy или доверенная частная сеть.
 
 ## Безопасность
 
-Ключи не коммитятся и не логируются; `.env` и `data` исключены из git и Docker-контекста.
-Файловые URL с fallback `token=` не попадают в логи, а ключи не отправляются на чужие
-домены. Проверяйте URL и не публикуйте порт в интернет.
+- `.env` и `data/` исключены из git и Docker-контекста. Не коммитьте их и не
+  пересылайте `ABS_API_KEY`/`BOOKIFY_SYNCER_API_KEY` в открытых чатах.
+- Ключи не пишутся в логи приложения; fallback-URL с `token=` не логируются.
+- Не публикуйте порт `8787` в интернет без TLS и ограничения доступа.
+- Сервис обращается к Audiobookshelf только на чтение.
+
+## Для разработчиков
+
+Технические детали, карта тестов и инструкции по запуску проверок находятся в
+[tests/README.md](tests/README.md).

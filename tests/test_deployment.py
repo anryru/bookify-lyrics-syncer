@@ -165,27 +165,30 @@ def test_gpu_dependencies_and_compose_override_are_pinned_and_optional():
     assert service["image"].endswith(":gpu")
 
 
-def test_readme_documents_operations_contract_and_limits():
+def test_readme_is_a_user_setup_guide_not_a_tester_checklist():
     readme = _text("README.md").lower()
 
     for needle in (
         "docker compose up",
         "docker compose up -d --build",
+        "docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build",
         "abs_url",
         "abs_api_key",
         "bookify_syncer_api_key",
         "host.docker.internal",
         "health",
-        "pytest",
         "whisper_model",
         "data",
         "gpu",
-        "post /v1/jobs",
-        "/v1/jobs/{jobid}/result",
+        "docker logs",
+        "asr_chunk_seconds",
+        "bookify",
     ):
         assert needle in readme, f"README must document {needle!r}"
 
     assert "офлайн" in readme or "offline" in readme
     assert "ограничен" in readme or "limitation" in readme
     assert "том" in readme or "volume" in readme
+    assert "pytest" not in readme
+    assert "post /v1/jobs" not in readme
     assert "sk-" not in readme
