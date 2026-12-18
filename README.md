@@ -73,23 +73,26 @@ The other parameters can be left at their defaults.
 
 ### 3. Start the service
 
+Prebuilt images are published to GitHub Container Registry, so there is no need to
+build locally: `ghcr.io/anryru/bookify-lyrics-syncer:1.0` for CPU and
+`ghcr.io/anryru/bookify-lyrics-syncer:1.0-gpu` for NVIDIA GPUs. Docker downloads the
+required image on first start.
+
 Without an NVIDIA GPU (normal CPU mode):
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
 
 With an NVIDIA GPU:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 ```
 
 Use one of the two options, not both at once. The first launch may take several
-minutes: the Whisper model is downloaded, and for GPU, the CUDA libraries.
-
-The first run of the CPU command builds an image. The GPU command builds a separate
-image with CUDA support; if you have an NVIDIA GPU, it is preferable.
+minutes: the image is downloaded and, on the first job, the Whisper model is
+downloaded. The CUDA libraries are already included in the GPU image.
 
 ### 4. Check that the service is alive
 
@@ -216,7 +219,7 @@ A GPU is not required: the service works fully on CPU. GPU mode speeds up recogn
 and is enabled with a separate command:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 ```
 
 What you need for NVIDIA:
@@ -228,9 +231,9 @@ What you need for NVIDIA:
 - enough VRAM for the chosen model: `small` usually fits in 4 GB, `medium` and
   `large-v3` may not fit.
 
-The GPU command builds the `lyrics-bookify-lyrics-syncer:gpu` variant with
-cuBLAS/cuDNN, passes the GPU into the container, and sets `WHISPER_DEVICE=auto` and
-`WHISPER_COMPUTE_TYPE=float16`. In `auto` mode the service checks whether a GPU is
+The GPU image `ghcr.io/anryru/bookify-lyrics-syncer:1.0-gpu` includes cuBLAS/cuDNN;
+the GPU command uses it, passes the GPU into the container, and sets
+`WHISPER_DEVICE=auto` and `WHISPER_COMPUTE_TYPE=float16`. In `auto` mode the service checks whether a GPU is
 visible; if not, it falls back to CPU. An explicit `WHISPER_DEVICE=cuda` without an
 available GPU also falls back to CPU with a warning in the log.
 
@@ -239,7 +242,7 @@ and that the container was recreated with the GPU command. After a GPU run, you 
 return to CPU:
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
 
 CUDA is not available on macOS/Apple Silicon; use CPU mode. The GPU image is larger
@@ -284,14 +287,16 @@ For the GPU variant, add both compose files. Data in `data/` is not deleted on s
 
 ```bash
 git pull
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
 For the GPU variant:
 
 ```bash
 git pull
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml pull
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 ```
 
 Updating also recreates the container. After changing `.env`, the same command is
@@ -343,6 +348,11 @@ needed: `docker restart` does not re-read `env_file`.
 - The service accesses Audiobookshelf read-only only.
 
 ## For developers
+
+Images are built by the `.github/workflows/docker-publish.yml` workflow when a tag is
+pushed (`1.0`, `v1.0.0`, etc.). The CPU image gets the tag `<tag>`, and the GPU image
+gets `<tag>-gpu`. To build locally, run `docker build -t bookify-lyrics-syncer:dev .`
+and `docker build --build-arg INSTALL_CUDA=1 -t bookify-lyrics-syncer:dev-gpu .`.
 
 Technical details, a test map, and instructions for running checks are in
 [tests/README.md](tests/README.md).

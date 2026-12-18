@@ -23,7 +23,11 @@ REQUIRED_ENV = {
     "MAX_CONCURRENT_JOBS",
 }
 
+CPU_IMAGE = "ghcr.io/anryru/bookify-lyrics-syncer:1.0"
+GPU_IMAGE = "ghcr.io/anryru/bookify-lyrics-syncer:1.0-gpu"
+
 REQUIRED_FILES = [
+    ".github/workflows/docker-publish.yml",
     "Dockerfile",
     "docker-compose.yml",
     "docker-compose.gpu.yml",
@@ -114,10 +118,10 @@ def test_compose_binds_loopback_and_uses_data_volume():
     assert isinstance(compose, dict)
     services = compose.get("services") or {}
     assert services
-    service = next(
-        (value for value in services.values() if "build" in value), None
-    )
-    assert service is not None, "compose must build the syncer image"
+    service = services.get("lyrics-syncer")
+    assert service is not None, "compose must define the lyrics-syncer service"
+    assert service.get("image") == CPU_IMAGE
+    assert "build" not in service
 
     env_file = service.get("env_file")
     if isinstance(env_file, str):
@@ -161,17 +165,30 @@ def test_gpu_dependencies_and_compose_override_are_pinned_and_optional():
     assert service["gpus"] == "all"
     assert service["environment"]["WHISPER_DEVICE"] == "auto"
     assert service["environment"]["WHISPER_COMPUTE_TYPE"] == "float16"
-    assert service["build"]["args"]["INSTALL_CUDA"] == "1"
-    assert service["image"].endswith(":gpu")
+    assert service["image"] == GPU_IMAGE
+    assert "build" not in service
+
+
+def test_publish_workflow_builds_cpu_and_gpu_images():
+    workflow = _text(".github/workflows/docker-publish.yml")
+
+    assert "ghcr.io" in workflow
+    assert "packages: write" in workflow
+    assert "docker/build-push-action" in workflow
+    assert "INSTALL_CUDA=${{ matrix.cuda }}" in workflow
+    assert "-gpu" in workflow
+    assert "github.ref_name" in workflow
 
 
 def test_readme_is_a_user_setup_guide_not_a_tester_checklist():
     readme = _text("README.md").lower()
 
     for needle in (
-        "docker compose up",
-        "docker compose up -d --build",
-        "docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build",
+        "docker compose up -d",
+        "docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d",
+        "docker compose pull",
+        "ghcr.io/anryru/bookify-lyrics-syncer:1.0",
+        "ghcr.io/anryru/bookify-lyrics-syncer:1.0-gpu",
         "abs_url",
         "abs_api_key",
         "bookify_syncer_api_key",

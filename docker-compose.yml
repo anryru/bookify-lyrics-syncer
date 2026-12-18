@@ -1,6 +1,7 @@
 services:
   lyrics-syncer:
-    build: .
+    # Published image for this release. Users do not need to build locally.
+    image: ghcr.io/anryru/bookify-lyrics-syncer:1.0
     container_name: bookify-lyrics-syncer
     env_file: .env
     ports:

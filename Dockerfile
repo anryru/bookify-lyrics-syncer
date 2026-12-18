@@ -1,6 +1,11 @@
 FROM python:3.11-slim
 
 ARG INSTALL_CUDA=0
+ARG VERSION=dev
+
+LABEL org.opencontainers.image.source="https://github.com/anryru/bookify-lyrics-syncer" \
+      org.opencontainers.image.title="Bookify Lyrics Syncer" \
+      org.opencontainers.image.version="${VERSION}"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

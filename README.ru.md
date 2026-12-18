@@ -73,23 +73,26 @@ BOOKIFY_SYNCER_API_KEY=<длинный случайный ключ для Bookif
 
 ### 3. Запустите сервис
 
+Готовые образы опубликованы в GitHub Container Registry, собирать их локально не
+нужно: `ghcr.io/anryru/bookify-lyrics-syncer:1.0` для CPU и
+`ghcr.io/anryru/bookify-lyrics-syncer:1.0-gpu` для NVIDIA GPU. Docker скачает нужный
+образ при первом запуске.
+
 Без NVIDIA GPU (обычный CPU-режим):
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
 
 С NVIDIA GPU:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 ```
 
 Используйте один из двух вариантов, а не оба одновременно. Первый запуск может
-занять несколько минут: скачивается модель Whisper, а для GPU — CUDA-библиотеки.
-
-Первый запуск CPU-команды создаёт образ. GPU-команда создаёт отдельный образ с
-поддержкой CUDA; при наличии NVIDIA GPU она предпочтительнее.
+занять несколько минут: скачивается образ, а при первой задаче — модель Whisper.
+CUDA-библиотеки уже входят в GPU-образ.
 
 ### 4. Проверьте, что сервис жив
 
@@ -214,7 +217,7 @@ GPU не обязателен: сервис полностью работает 
 и включается отдельной командой:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 ```
 
 Что нужно для NVIDIA:
@@ -226,9 +229,9 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
 - достаточно VRAM под выбранную модель: `small` обычно помещается в 4 ГБ, `medium`
   и `large-v3` могут не поместиться.
 
-GPU-команда собирает вариант `lyrics-bookify-lyrics-syncer:gpu` с cuBLAS/cuDNN,
-пробрасывает GPU в контейнер и выставляет `WHISPER_DEVICE=auto` и
-`WHISPER_COMPUTE_TYPE=float16`. В режиме `auto` сервис сам проверяет, виден ли GPU;
+GPU-образ `ghcr.io/anryru/bookify-lyrics-syncer:1.0-gpu` содержит cuBLAS/cuDNN;
+GPU-команда подключает его, пробрасывает GPU в контейнер и выставляет
+`WHISPER_DEVICE=auto` и `WHISPER_COMPUTE_TYPE=float16`. В режиме `auto` сервис сам проверяет, виден ли GPU;
 если нет, он откатывается на CPU. Явный `WHISPER_DEVICE=cuda` без доступного GPU
 также приводит к откату на CPU с предупреждением в логе.
 
@@ -236,7 +239,7 @@ GPU-команда собирает вариант `lyrics-bookify-lyrics-syncer
 пересоздание контейнера GPU-командой. После GPU-запуска можно вернуться на CPU:
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
 
 На macOS/Apple Silicon CUDA недоступен; используйте CPU-режим. GPU-образ тяжелее
@@ -281,14 +284,16 @@ docker compose down
 
 ```bash
 git pull
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
 Для GPU-варианта:
 
 ```bash
 git pull
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml pull
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 ```
 
 Обновление также пересоздаёт контейнер. После изменения `.env` нужна та же команда:
@@ -339,6 +344,11 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
 - Сервис обращается к Audiobookshelf только на чтение.
 
 ## Для разработчиков
+
+Образы собираются workflow `.github/workflows/docker-publish.yml` при пуше тега
+(`1.0`, `v1.0.0` и т. п.). CPU-образ получает тег `<тег>`, GPU-образ — `<тег>-gpu`.
+Локально их можно собрать командами `docker build -t bookify-lyrics-syncer:dev .` и
+`docker build --build-arg INSTALL_CUDA=1 -t bookify-lyrics-syncer:dev-gpu .`.
 
 Технические детали, карта тестов и инструкции по запуску проверок находятся в
 [tests/README.md](tests/README.md).
