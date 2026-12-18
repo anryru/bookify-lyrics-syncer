@@ -189,6 +189,8 @@ def test_readme_is_a_user_setup_guide_not_a_tester_checklist():
         "docker compose pull",
         "ghcr.io/anryru/bookify-lyrics-syncer:1.0",
         "ghcr.io/anryru/bookify-lyrics-syncer:1.0-gpu",
+        "raw.githubusercontent.com/anryru/bookify-lyrics-syncer/main/docker-compose.yml",
+        "raw.githubusercontent.com/anryru/bookify-lyrics-syncer/main/.env.example",
         "abs_url",
         "abs_api_key",
         "bookify_syncer_api_key",
@@ -209,3 +211,4 @@ def test_readme_is_a_user_setup_guide_not_a_tester_checklist():
     assert "pytest" not in readme
     assert "post /v1/jobs" not in readme
     assert "sk-" not in readme
+    assert "git clone" not in readme

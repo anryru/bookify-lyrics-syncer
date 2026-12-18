@@ -18,36 +18,47 @@ Audiobookshelf. Он берёт текст из EPUB, распознаёт ре�
 - Bookify, настроенный на этот сервис.
 - Для GPU-режима — видеокарта NVIDIA и подходящий драйвер.
 
-Для работы нужны два каталога: код рядом с `docker-compose.yml` и локальная папка
-`data`, куда сервис складывает модели, результаты и чекпоинты. Отдельная база данных
-и Redis не нужны.
+Для работы нужны только `docker-compose.yml`, `.env` и локальная папка `data`, куда
+сервис складывает модели, результаты и чекпоинты. Исходный код рядом не нужен: сервис
+запускается из готового образа. Отдельная база данных и Redis не нужны.
 
 ## Быстрый старт
 
-### 1. Подготовьте проект
+### 1. Создайте папку и скачайте файлы
 
-Скачайте/склонируйте репозиторий и откройте терминал в его папке:
+Клонировать репозиторий не нужно: достаточно трёх файлов в одной папке.
 
-```bash
-git clone https://github.com/anryru/bookify-lyrics-syncer.git
-cd bookify-lyrics-syncer
-```
+- [docker-compose.yml](https://github.com/anryru/bookify-lyrics-syncer/blob/main/docker-compose.yml);
+- [docker-compose.gpu.yml](https://github.com/anryru/bookify-lyrics-syncer/blob/main/docker-compose.gpu.yml) — нужен только для NVIDIA GPU;
+- [.env.example](https://github.com/anryru/bookify-lyrics-syncer/blob/main/.env.example) — сохраните как `.env`.
 
-### 2. Создайте `.env`
+На страницах GitHub файл можно скачать кнопкой **Raw**. Или выполните команды.
 
-Windows:
+Windows (PowerShell):
 
 ```powershell
-Copy-Item .env.example .env
+New-Item -ItemType Directory -Force bookify-lyrics-syncer | Out-Null
+Set-Location bookify-lyrics-syncer
+Invoke-WebRequest https://raw.githubusercontent.com/anryru/bookify-lyrics-syncer/main/docker-compose.yml -OutFile docker-compose.yml
+Invoke-WebRequest https://raw.githubusercontent.com/anryru/bookify-lyrics-syncer/main/docker-compose.gpu.yml -OutFile docker-compose.gpu.yml
+Invoke-WebRequest https://raw.githubusercontent.com/anryru/bookify-lyrics-syncer/main/.env.example -OutFile .env
 notepad .env
 ```
 
 Linux/macOS:
 
 ```bash
-cp .env.example .env
+mkdir -p bookify-lyrics-syncer && cd bookify-lyrics-syncer
+curl -fsSL -o docker-compose.yml https://raw.githubusercontent.com/anryru/bookify-lyrics-syncer/main/docker-compose.yml
+curl -fsSL -o docker-compose.gpu.yml https://raw.githubusercontent.com/anryru/bookify-lyrics-syncer/main/docker-compose.gpu.yml
+curl -fsSL -o .env https://raw.githubusercontent.com/anryru/bookify-lyrics-syncer/main/.env.example
 nano .env
 ```
+
+Если репозиторий уже склонирован, эти файлы уже лежат в его корне — скачивать их не
+нужно, достаточно открыть `.env` в редакторе.
+
+### 2. Заполните `.env`
 
 Заполните три обязательных параметра:
 
@@ -69,7 +80,9 @@ BOOKIFY_SYNCER_API_KEY=<длинный случайный ключ для Bookif
   Audiobookshelf. Его можно сгенерировать, например, командой
   `openssl rand -hex 32` или любым криптостойким генератором.
 
-`.env` не должен попадать в git и не должен публиковаться в интернете.
+`.env` не должен попадать в git и не должен публиковаться в интернете. Имена файлов
+не меняйте: `docker compose` ищет `docker-compose.yml`, `docker-compose.gpu.yml` и
+`.env` по этим именам.
 
 ### 3. Запустите сервис
 
@@ -282,8 +295,10 @@ docker compose down
 
 ## Обновление
 
+Ссылки на актуальные compose-файлы — в разделе «Быстрый старт». Замените ими файлы в
+своей папке или выполните `git pull`, если репозиторий склонирован, затем:
+
 ```bash
-git pull
 docker compose pull
 docker compose up -d
 ```
@@ -291,7 +306,6 @@ docker compose up -d
 Для GPU-варианта:
 
 ```bash
-git pull
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml pull
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 ```
