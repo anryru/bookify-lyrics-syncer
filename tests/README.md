@@ -1,7 +1,7 @@
 # Тесты `bookify-lyrics-syncer`
 
 Тесты были написаны до реализации (TDD). Приложение, Docker-файлы и README уже
-реализованы под этот контракт. Локальный прогон даёт 268 passed и 2 skipped:
+реализованы под этот контракт. Локальный прогон даёт 275 passed и 2 skipped:
 интеграционный тест без реального ABS и performance-тест без явного включения.
 
 ## Как запускать
@@ -54,6 +54,7 @@ pytest -q tests/test_integration.py -m integration
 | `test_result_validation.py` | инварианты вне JSON Schema и проверка самой схемы |
 | `test_transcriber.py` | lazy-модель, слова, offsets, прогресс, отмена, fallback, ошибки, выбор CPU/GPU и auto-fallback |
 | `test_pipeline.py` | стадии, язык, кэш, temp-файлы, отмена, ошибки |
+| `test_progress_logging.py` | stdout-логгер, throttling, прогресс-бар, lifecycle/ошибки в логах |
 | `test_end_to_end_mock.py` | API + реальный pipeline + кэш на моках |
 | `test_deployment.py` | Dockerfile, CPU/GPU compose, GPU-зависимости, `.env.example`, README, pinning |
 | `test_integration.py` | реальный запуск на ABS, маркер `integration` |
@@ -76,7 +77,11 @@ pytest -q tests/test_integration.py -m integration
   `auto`/`cuda` выбирают CUDA при наличии GPU, иначе откатываются на CPU.
 - `app.transcriber.WhisperTranscriber(settings, *, model_factory, fallback_decoder)`
   с методом `transcribe_track(..., language, start_offset, duration, on_progress, cancel_event)`.
-- `app.pipeline.Pipeline(settings, abs_client, transcriber, cache)` с методом `run(handle)`.
+- `app.pipeline.Pipeline(settings, abs_client, transcriber, cache, asr_store, logger)`
+  с методом `run(handle)`.
+- `app.logging_config.configure_logging()` и `get_logger(component)` — отдельный
+  stdout-логгер `lyrics_syncer` для консольного прогресса.
+- `app.progress`: `format_progress_bar`, `format_duration`, `ProgressThrottle`.
 - `app.schemas`: `EpubWord`, `AsrWord`, `AudioChapter`, `TrackInfo`, `EbookInfo`,
   `AbsBook`, `BookLyrics`, `LyricsChapter`, `LyricsWord`, `JobRecord`, `JobError`.
 - Результат API `generatedAt` и времена job — ISO 8601 UTC; результат отдаётся как
@@ -101,3 +106,6 @@ pytest -q tests/test_integration.py -m integration
 - CPU-образ остаётся по умолчанию; GPU-вариант включается
   `docker-compose.gpu.yml` и `WHISPER_DEVICE=auto`. GPU-специфичный `float16` при
   откате на CPU заменяется на `int8`.
+- Консольный прогресс пишется в stdout через логгер `lyrics_syncer`, стадии задач
+  логируются всегда, прогресс — не чаще 10 секунд или 5 п.п. Секреты и текст книги
+  в лог не попадают; API и формат результата не меняются.

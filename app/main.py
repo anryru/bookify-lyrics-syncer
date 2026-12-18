@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -16,11 +15,12 @@ from app.cache import ResultCache
 from app.config import Settings
 from app.errors import AppError
 from app.jobs import JobRecord, JobService
+from app.logging_config import configure_logging, get_logger
 from app.pipeline import Pipeline
 from app.schemas import JobCreateRequest
 from app.transcriber import WhisperTranscriber
 
-logger = logging.getLogger(__name__)
+logger = get_logger("api")
 
 
 def _error_response(
@@ -68,6 +68,7 @@ def create_app(
     runner=None,
 ) -> FastAPI:
     settings = settings or Settings()
+    configure_logging()
 
     abs_client: AbsClient | None = None
     if runner is None:

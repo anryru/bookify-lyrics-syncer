@@ -162,6 +162,33 @@ curl -s http://127.0.0.1:8787/v1/jobs/$JOB_ID/result \
 `TRANSCRIPTION_FAILED`, `ALIGNMENT_FAILED`, `CANCELLED`, `INTERRUPTED`,
 `INTERNAL_ERROR`.
 
+## Логи и прогресс
+
+Сервис пишет жизненный цикл задач и прогресс в stdout, поэтому его видно через:
+
+```bash
+docker compose logs -f lyrics-syncer
+```
+
+Пример строк:
+
+```text
+2026-12-18T03:00:00+0000 INFO job=<uuid> item=<li> created force=False language=None
+2026-12-18T03:00:01+0000 INFO job=<uuid> item=<li> stage=parsing progress=n/a
+2026-12-18T03:00:02+0000 INFO job=<uuid> item=<li> transcribing tracks=204 duration=21h12m00s model=small language=ru
+2026-12-18T03:01:00+0000 INFO job=<uuid> item=<li> transcribing [#########...........] 44.0% progress=0.440 track=42/204
+2026-12-18T04:23:00+0000 INFO job=<uuid> item=<li> transcription_complete tracks=204 reused_tracks=0 elapsed=1h22m58s
+2026-12-18T04:23:01+0000 INFO job=<uuid> item=<li> done elapsed=1h23m00s words=235871
+```
+
+Стадии `fetching`, `parsing`, `transcribing`, `aligning` и завершение логируются
+всегда. Прогресс обновляется не чаще чем раз в 10 секунд или при изменении на 5
+процентов; в строке есть ASCII-полоса, процент, значение `progress` и номер трека.
+Для пользователей ASR-чекпоинтов выводится число повторно использованных треков.
+При ошибке, отмене или `INTERRUPTED` пишется итоговая причина без текста книги,
+аудио и секретов. Формат API и результата не меняется. Во время polling-запросов
+статуса дополнительных строк прогресса нет.
+
 ## Проверка
 
 ```bash

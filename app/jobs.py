@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import queue
 import re
@@ -11,6 +12,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.errors import AppError
+from app.logging_config import get_logger
+from app.progress import format_duration, format_progress_bar
 from app.schemas import JobError, JobRecord, BookLyrics, utcnow
 
 ACTIVE_STATUSES = {
@@ -147,10 +150,12 @@ class JobService:
         runner: Runner,
         *,
         store: JobStore | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         self.settings = settings
         self.runner = runner
         self.store = store if store is not None else JobStore(settings.data_dir)
+        self.logger = logger or get_logger("jobs")
         self._jobs: dict[str, JobRecord] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._queue: queue.Queue[str | None] = queue.Queue()
@@ -162,6 +167,24 @@ class JobService:
     @property
     def max_workers(self) -> int:
         return max(1, int(getattr(self.settings, "max_concurrent_jobs", 1)))
+
+    @staticmethod
+    def _elapsed(job: JobRecord) -> float:
+        return max((utcnow() - job.created_at).total_seconds(), 0.0)
+
+    @staticmethod
+    def _progress_text(progress: float | None) -> str:
+        if progress is None:
+            return "n/a"
+        value = min(max(float(progress), 0.0), 1.0)
+        return f"{format_progress_bar(value)} {value * 100.0:5.1f}%"
+
+    @staticmethod
+    def _word_count(result) -> int:
+        try:
+            return sum(len(chapter.words) for chapter in result.chapters)
+        except Exception:
+            return 0
 
     def start(self) -> None:
         with self._lock:
@@ -181,8 +204,18 @@ class JobService:
                     )
                     job.updated_at = utcnow()
                     self.store.save_job(job)
+                    self.logger.warning(
+                        "job=%s item=%s interrupted",
+                        job.job_id,
+                        job.library_item_id,
+                    )
                 elif job.status == "queued":
                     queued.append(job.job_id)
+                    self.logger.info(
+                        "job=%s item=%s requeued",
+                        job.job_id,
+                        job.library_item_id,
+                    )
 
             self._shutdown.clear()
             self._started = True
@@ -224,6 +257,11 @@ class JobService:
                     existing.library_item_id == library_item_id
                     and existing.status in ACTIVE_STATUSES
                 ):
+                    self.logger.info(
+                        "job=%s item=%s deduplicated",
+                        existing.job_id,
+                        existing.library_item_id,
+                    )
                     return existing.model_copy(deep=True), True
 
             job = JobRecord(
@@ -240,6 +278,13 @@ class JobService:
             self.store.save_job(job)
             if self._started:
                 self._queue.put(job.job_id)
+            self.logger.info(
+                "job=%s item=%s created force=%s language=%s",
+                job.job_id,
+                job.library_item_id,
+                job.force,
+                job.language,
+            )
             return job.model_copy(deep=True), False
 
     def get_job(self, job_id: str) -> JobRecord | None:
@@ -270,16 +315,39 @@ class JobService:
                 job.error = JobError(code="CANCELLED", message="Cancelled by user")
                 job.updated_at = utcnow()
                 self.store.save_job(job)
+                self.logger.info(
+                    "job=%s item=%s cancelled elapsed=%s",
+                    job.job_id,
+                    job.library_item_id,
+                    format_duration(self._elapsed(job)),
+                )
+            else:
+                self.logger.info(
+                    "job=%s item=%s cancel_requested",
+                    job.job_id,
+                    job.library_item_id,
+                )
             return True
 
     def _set_status(self, job_id: str, status: str) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
-            if job is None or job.status in TERMINAL_STATUSES:
+            if (
+                job is None
+                or job.status in TERMINAL_STATUSES
+                or job.status == status
+            ):
                 return
             job.status = status
             job.updated_at = utcnow()
             self.store.save_job(job)
+            self.logger.info(
+                "job=%s item=%s stage=%s progress=%s",
+                job.job_id,
+                job.library_item_id,
+                status,
+                self._progress_text(job.progress),
+            )
 
     def _set_progress(self, job_id: str, value: float | None) -> None:
         with self._lock:
@@ -312,6 +380,11 @@ class JobService:
                 self._queue.task_done()
 
     def _execute(self, job_id: str, handle: JobHandle) -> None:
+        self.logger.info(
+            "job=%s item=%s started",
+            job_id,
+            handle.library_item_id,
+        )
         try:
             result = self.runner(handle)
         except AppError as exc:
@@ -336,6 +409,12 @@ class JobService:
                 job.error = JobError(code="CANCELLED", message="Cancelled by user")
                 job.updated_at = utcnow()
                 self.store.save_job(job)
+                self.logger.info(
+                    "job=%s item=%s cancelled elapsed=%s",
+                    job.job_id,
+                    job.library_item_id,
+                    format_duration(self._elapsed(job)),
+                )
                 return
             try:
                 self.store.write_result(job_id, result)
@@ -347,12 +426,26 @@ class JobService:
                 )
                 job.updated_at = utcnow()
                 self.store.save_job(job)
+                self.logger.error(
+                    "job=%s item=%s failed code=INTERNAL_ERROR "
+                    "elapsed=%s message=Could not persist result",
+                    job.job_id,
+                    job.library_item_id,
+                    format_duration(self._elapsed(job)),
+                )
                 return
             job.status = "done"
             job.progress = 1.0
             job.error = None
             job.updated_at = utcnow()
             self.store.save_job(job)
+            self.logger.info(
+                "job=%s item=%s done elapsed=%s words=%d",
+                job.job_id,
+                job.library_item_id,
+                format_duration(self._elapsed(job)),
+                self._word_count(result),
+            )
 
     def _finish_error(self, job_id: str, exc: AppError) -> None:
         with self._lock:
@@ -366,3 +459,26 @@ class JobService:
             job.error = JobError(code=exc.code, message=exc.message)
             job.updated_at = utcnow()
             self.store.save_job(job)
+            elapsed = format_duration(self._elapsed(job))
+            if exc.code == "CANCELLED":
+                self.logger.info(
+                    "job=%s item=%s cancelled elapsed=%s",
+                    job.job_id,
+                    job.library_item_id,
+                    elapsed,
+                )
+                return
+            message = (
+                "job=%s item=%s failed code=%s elapsed=%s message=%s"
+            )
+            values = (
+                job.job_id,
+                job.library_item_id,
+                exc.code,
+                elapsed,
+                exc.message,
+            )
+            if exc.code == "INTERNAL_ERROR":
+                self.logger.error(message, *values)
+            else:
+                self.logger.warning(message, *values)

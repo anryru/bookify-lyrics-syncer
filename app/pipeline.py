@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import shutil
+import time
 from pathlib import Path
 
 from app.aligner import build_book_lyrics
@@ -8,6 +10,12 @@ from app.asr_store import AsrStore
 from app.cache import ResultCache
 from app.errors import AppError
 from app.epub_parser import extract_epub_words
+from app.logging_config import get_logger
+from app.progress import (
+    ProgressThrottle,
+    format_duration,
+    format_progress_bar,
+)
 from app.schemas import BookLyrics
 from app.textnorm import is_supported_whisper_language, normalize_language
 
@@ -22,10 +30,12 @@ class Pipeline:
         transcriber,
         cache: ResultCache | None = None,
         asr_store: AsrStore | None = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         self.settings = settings
         self.abs_client = abs_client
         self.transcriber = transcriber
+        self.logger = logger or get_logger("pipeline")
         self.cache = cache or ResultCache(
             settings.data_dir,
             model=settings.whisper_model,
@@ -64,6 +74,11 @@ class Pipeline:
         if not handle.force:
             cached = self.cache.get(book.library_item_id, fingerprint)
             if cached is not None:
+                self.logger.info(
+                    "job=%s item=%s cache_hit=true",
+                    handle.job_id,
+                    book.library_item_id,
+                )
                 return cached
 
         temporary_dir = (
@@ -111,6 +126,39 @@ class Pipeline:
             ) or max(book.duration, 0.0)
             processed_duration = 0.0
             asr_words = []
+            track_count = len(book.tracks)
+            transcription_started = time.monotonic()
+            progress_throttle = ProgressThrottle()
+            reused_tracks = 0
+            self.logger.info(
+                "job=%s item=%s transcribing tracks=%d duration=%s "
+                "model=%s language=%s",
+                handle.job_id,
+                book.library_item_id,
+                track_count,
+                format_duration(total_duration),
+                self.settings.whisper_model,
+                selected_language or "auto",
+            )
+
+            def report_progress(
+                api_progress: float,
+                position: int,
+                suffix: str = "",
+            ) -> None:
+                if progress_throttle.allow(api_progress):
+                    self.logger.info(
+                        "job=%s item=%s transcribing %s %5.1f%% "
+                        "progress=%.3f track=%d/%d%s",
+                        handle.job_id,
+                        book.library_item_id,
+                        format_progress_bar(api_progress),
+                        api_progress * 100.0,
+                        api_progress,
+                        position + 1,
+                        track_count,
+                        suffix,
+                    )
             asr_fingerprint = self.asr_store.fingerprint(
                 book,
                 language=selected_language,
@@ -122,6 +170,7 @@ class Pipeline:
             for position, track in enumerate(book.tracks):
                 self._check_cancel(handle)
                 transcription = None
+                from_checkpoint = False
 
                 if not handle.force:
                     checkpoint = self.asr_store.get_track(
@@ -147,13 +196,18 @@ class Pipeline:
                             checkpoint = None
                         if checkpoint is not None:
                             transcription = checkpoint
+                            from_checkpoint = True
 
                 if transcription is None:
                     audio_path = temporary_dir / f"track-{position}.audio"
                     self.abs_client.download_track(track, audio_path)
                     self._check_cancel(handle)
 
-                    def on_progress(fraction, _track=track) -> None:
+                    def on_progress(
+                        fraction,
+                        _track=track,
+                        _position=position,
+                    ) -> None:
                         if total_duration <= 0:
                             return
                         overall = (
@@ -161,7 +215,9 @@ class Pipeline:
                             + min(max(fraction, 0.0), 1.0)
                             * max(_track.duration, 0.0)
                         ) / total_duration
-                        self._set_progress(handle, 0.15 + 0.7 * overall)
+                        api_progress = 0.15 + 0.7 * overall
+                        self._set_progress(handle, api_progress)
+                        report_progress(api_progress, _position)
 
                     try:
                         transcription = self.transcriber.transcribe_track(
@@ -191,17 +247,34 @@ class Pipeline:
 
                 asr_words.extend(transcription.words)
                 processed_duration += max(track.duration, 0.0)
+                if from_checkpoint:
+                    reused_tracks += 1
                 if selected_language is None and transcription.language:
                     selected_language = normalize_language(
                         transcription.language
                     )
                 if total_duration > 0:
-                    self._set_progress(
-                        handle,
-                        0.15 + 0.7 * (processed_duration / total_duration),
+                    api_progress = (
+                        0.15
+                        + 0.7 * (processed_duration / total_duration)
+                    )
+                    self._set_progress(handle, api_progress)
+                    report_progress(
+                        api_progress,
+                        position,
+                        " cached" if from_checkpoint else "",
                     )
                 self._check_cancel(handle)
 
+            self.logger.info(
+                "job=%s item=%s transcription_complete tracks=%d "
+                "reused_tracks=%d elapsed=%s",
+                handle.job_id,
+                book.library_item_id,
+                track_count,
+                reused_tracks,
+                format_duration(time.monotonic() - transcription_started),
+            )
             handle.set_status("aligning")
             self._set_progress(handle, 0.9)
             result = build_book_lyrics(

@@ -215,6 +215,7 @@ JSON Schema лежит в [tests/fixtures/booklyrics-1.0.schema.json](tests/fixt
 - `force: true` перегенерирует результат, игнорируя готовый кэш и ASR-чекпоинты
   (транскрибация идёт заново). `force: false` при отсутствии готового результата
   продолжает транскрибацию с уже сохранённых треков.
+- стадии и прогресс дополнительно видны в логах: `docker compose logs -f lyrics-syncer`.
 - Результат после `done` хранится локально и не зависит от доступности ABS.
 - `DELETE` неизвестного `jobId` — `404 JOB_NOT_FOUND`.
 - Concurrent jobs по умолчанию: `MAX_CONCURRENT_JOBS=1`.
